@@ -53,6 +53,7 @@ public final class CiGate implements Gate {
     private final Set<Module> pending = ConcurrentHashMap.newKeySet();
     private final Function<Module, Optional<Repo>> repos;
     private final Optional<Sleeper> sleeper;
+    private final Set<String> repinned;
 
     public CiGate(Optional<GitHub> github) {
         this(github, module -> Repo.ofCheckout(module.dir().dir()), Optional.empty());
@@ -62,11 +63,25 @@ public final class CiGate implements Gate {
         this(github, repos, Optional.empty());
     }
 
+    /**
+     * @param repinned the modules a preview says a run would commit new pins in, by name: their CI is not judged,
+     *                 since the run judges it on that commit
+     */
+    public CiGate(Optional<GitHub> github, Function<Module, Optional<Repo>> repos, Set<String> repinned) {
+        this(github, repos, Optional.empty(), repinned);
+    }
+
     /** @param sleeper how a wait passes time; empty: the real one, stopped with the run */
     CiGate(Optional<GitHub> github, Function<Module, Optional<Repo>> repos, Optional<Sleeper> sleeper) {
+        this(github, repos, sleeper, Set.of());
+    }
+
+    private CiGate(Optional<GitHub> github, Function<Module, Optional<Repo>> repos, Optional<Sleeper> sleeper,
+                   Set<String> repinned) {
         this.github = github;
         this.repos = repos;
         this.sleeper = sleeper;
+        this.repinned = Set.copyOf(repinned);
     }
 
     @Override
@@ -90,6 +105,12 @@ public final class CiGate implements Gate {
         Map<Module, GateVerdict> early = new HashMap<>();
         for (Module module : ctx.plan().releasing().keySet()) {
             if (repos.apply(module).isEmpty()) {
+                continue;
+            }
+            if (ctx.runner().dryRun() && repinned.contains(module.name())) {
+                early.put(module, skipped(module + ": a run commits its new pins, pushes them" + (waits(ctx, module)
+                        ? " and waits up to " + ctx.config().ciWait().toMinutes()
+                        + " min for CI on that commit before its release commit" : "") + "; CI was not checked"));
                 continue;
             }
             int ahead = Git.line(module.dir().dir(), "rev-list", "--count", "refs/remotes/origin/" + branch + "..HEAD")

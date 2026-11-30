@@ -6,26 +6,42 @@ package com.botmaker.sluice.execute;
 import com.botmaker.sluice.Version;
 import com.botmaker.sluice.execute.Release.Outcome;
 import com.botmaker.sluice.execute.Release.Status;
+import com.botmaker.sluice.execute.Release.Wiring;
+import com.botmaker.sluice.execute.ReleaseFixture.Assets;
 import com.botmaker.sluice.execute.ReleaseFixture.Flaky;
+import com.botmaker.sluice.gate.GateVerdict;
+import com.botmaker.sluice.github.GitHub;
+import com.botmaker.sluice.github.GitHub.Run;
 import com.botmaker.sluice.testing.FixtureUmbrella;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 
 import static com.botmaker.sluice.execute.ReleaseFixture.EXECUTE;
+import static com.botmaker.sluice.execute.ReleaseFixture.PREVIEW;
 import static com.botmaker.sluice.execute.ReleaseFixture.chain;
 import static com.botmaker.sluice.execute.ReleaseFixture.config;
 import static com.botmaker.sluice.execute.ReleaseFixture.lines;
+import static com.botmaker.sluice.execute.ReleaseFixture.pinned;
 import static com.botmaker.sluice.execute.ReleaseFixture.read;
 import static com.botmaker.sluice.execute.ReleaseFixture.resume;
 import static com.botmaker.sluice.execute.ReleaseFixture.run;
+import static com.botmaker.sluice.execute.ReleaseFixture.served;
 import static com.botmaker.sluice.execute.ReleaseFixture.show;
 import static com.botmaker.sluice.execute.ReleaseFixture.tags;
+import static com.botmaker.sluice.execute.ReleaseFixture.wiring;
+import static com.botmaker.sluice.execute.ReleaseFixture.withGitHub;
 import static com.botmaker.sluice.testing.GateFixture.probe;
 import static com.botmaker.sluice.testing.GateFixture.yamlList;
+import static com.botmaker.sluice.testing.PlainUmbrella.dep;
+import static com.botmaker.sluice.testing.PlainUmbrella.pom;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -93,6 +109,156 @@ class ResumeTest {
         assertTrue(tags(umbrella, "b").contains("v0.1.1") && tags(umbrella, "c").contains("v0.2.1"));
         assertEquals("release: a v1.0.1, b v0.1.1, c v0.2.1", FixtureUmbrella.git(umbrella.root(), "log", "-1",
                 "--format=%s").out().strip());
+    }
+
+    /** {@code c} pins {@code a}, which the run does not hold, and {@code b}, which it does. */
+    @Test
+    @Tag("slow")
+    void aResumeBuildsAtThePinsOfUpstreamsOutsideItsRunToo() {
+        FixtureUmbrella umbrella = FixtureUmbrella.create(tmp)
+                .module("a", pom("a", "1.0.1-SNAPSHOT", "")).tag("a", "v1.0.0").push("a")
+                .module("b", pom("b", "0.1.1-SNAPSHOT", "")).tag("b", "v0.1.0")
+                .commit("b", "src/B.java", "class B {}\n").push("b")
+                .module("c", pom("c", "0.2.1-SNAPSHOT", "  <properties><a.version>1.0.1-SNAPSHOT</a.version>"
+                        + "<b.version>0.1.1-SNAPSHOT</b.version></properties>\n  <dependencies>"
+                        + plainDep("a", "${a.version}") + plainDep("b", "${b.version}") + "</dependencies>\n"))
+                .tag("c", "v0.2.0").commit("c", "src/C.java", "class C {}\n").push("c");
+        Map<String, List<String>> built = new LinkedHashMap<>();
+        boolean[] broken = {true};
+        Release.AtPins atPins = (module, pins, graph) -> {
+            built.put(module.name(), pins.values().stream().sorted().toList());
+            return broken[0] && module.name().equals("c") ? Optional.of(new GateVerdict("builds-at-pins",
+                    GateVerdict.Status.REFUSED, "c does not build", "c does not build")) : Optional.empty();
+        };
+        Wiring wiring = wiring(served(), Assets.NONE, atPins);
+        List<String> lines = lines();
+        assertEquals(Status.STOPPED, run(umbrella, EXECUTE, wiring, lines, "b", "c").status(),
+                String.join("\n", lines));
+        built.clear();
+        broken[0] = false;
+        List<String> resumed = lines();
+
+        assertEquals(Status.DONE, resume(umbrella, wiring, resumed).status(), String.join("\n", resumed));
+
+        assertEquals(List.of("v0.1.1", "v1.0.0"), built.get("c"), String.join("\n", resumed));
+    }
+
+    @Test
+    @Tag("slow")
+    void aResumeSyncsTheStalePinsOfAModuleNotYetCommittedBeforeItGates() {
+        FixtureUmbrella umbrella = pinned(tmp);
+        Wiring wiring = stoppedOnAStalePin(umbrella);
+        List<String> resumed = lines();
+
+        assertEquals(Status.DONE, resume(umbrella, wiring, resumed).status(), String.join("\n", resumed));
+
+        String log = FixtureUmbrella.git(umbrella.dir("b"), "log", "--format=%s", "origin/main").out();
+        assertTrue(log.contains("pins synced to their upstreams' main"), log);
+        assertTrue(show(umbrella, "b", "v0.1.1", "pom.xml").contains("<a.version>v1.0.1</a.version>"));
+    }
+
+    @Test
+    @Tag("slow")
+    void aResumeFastForwardsAModuleBehindItsOriginBeforeItSyncsItsPins() throws Exception {
+        FixtureUmbrella umbrella = pinned(tmp);
+        Wiring wiring = stoppedOnAStalePin(umbrella);
+        Path other = tmp.resolve("other");
+        FixtureUmbrella.git(tmp, "clone", "-q", tmp.resolve("remotes").resolve("b.git").toString(), other.toString());
+        FixtureUmbrella.git(other, "config", "user.email", "t@example.invalid");
+        FixtureUmbrella.git(other, "config", "user.name", "t");
+        Files.writeString(other.resolve("Elsewhere.java"), "class Elsewhere {}\n");
+        FixtureUmbrella.git(other, "add", "-A");
+        FixtureUmbrella.git(other, "commit", "-q", "-m", "pushed from elsewhere");
+        FixtureUmbrella.git(other, "push", "-q", "origin", "main");
+        List<String> resumed = lines();
+
+        assertEquals(Status.DONE, resume(umbrella, wiring, resumed).status(), String.join("\n", resumed));
+
+        assertEquals("class Elsewhere {}\n", show(umbrella, "b", "v0.1.1", "Elsewhere.java"));
+    }
+
+    @Test
+    @Tag("slow")
+    void aPreviewedResumeDoesNotRefuseForTheCiOfPinsItWouldMove() {
+        FixtureUmbrella umbrella = pinned(tmp);
+        Wiring wiring = stoppedOnAStalePin(umbrella);
+        String before = head(umbrella, "b");
+        List<String> resumed = lines();
+
+        Outcome previewed = Release.resume(umbrella.root(), PREVIEW, () -> false, event -> {
+            if (event instanceof Event.Verdict verdict) {
+                resumed.add(verdict.verdict().status() + " " + verdict.verdict().line());
+            }
+        }, wiring);
+
+        assertEquals(Status.PREVIEWED, previewed.status(), String.join("\n", resumed));
+        assertEquals(before, head(umbrella, "b"));
+    }
+
+    /** {@code x} is not in the run, and its checkout moved to another branch after the stop. */
+    @Test
+    @Tag("slow")
+    void aResumeMovesNoPinToAnUpstreamOffTheReleaseBranch() {
+        FixtureUmbrella umbrella = FixtureUmbrella.create(tmp)
+                .module("x", pom("x", "1.0.1-SNAPSHOT", "")).tag("x", "v1.0.0").push("x")
+                .module("a", pom("a", "1.0.1-SNAPSHOT", "")).tag("a", "v1.0.0")
+                .commit("a", "src/A.java", "class A {}\n").push("a")
+                .module("b", pom("b", "0.1.1-SNAPSHOT", "  <properties><x.version>1.0.1-SNAPSHOT</x.version>"
+                        + "<a.version>1.0.1-SNAPSHOT</a.version></properties>\n  <dependencies>"
+                        + plainDep("x", "${x.version}") + plainDep("a", "${a.version}") + "</dependencies>\n"))
+                .tag("b", "v0.1.0").commit("b", "src/B.java", "class B {}\n").push("b");
+        boolean[] broken = {true};
+        Release.AtPins atPins = (module, pins, graph) -> broken[0] ? Optional.of(new GateVerdict("builds-at-pins",
+                GateVerdict.Status.REFUSED, "b does not build", "b does not build")) : Optional.empty();
+        Wiring wiring = wiring(served(), Assets.NONE, atPins);
+        List<String> lines = lines();
+        assertEquals(Status.STOPPED, run(umbrella, EXECUTE, wiring, lines, "a", "b").status(),
+                String.join("\n", lines));
+        broken[0] = false;
+        FixtureUmbrella.git(umbrella.dir("x"), "switch", "-q", "-c", "feature");
+        umbrella.commit("x", "pom.xml", pom("x", "2.0.0-SNAPSHOT", ""));
+        List<String> resumed = lines();
+
+        resume(umbrella, wiring, resumed);
+
+        assertFalse(resumed.stream().anyMatch(line -> line.contains("moving it to 2.0.0-SNAPSHOT")),
+                String.join("\n", resumed));
+    }
+
+    /**
+     * A run of {@code a} and {@code b} stopped on {@code b} before its release commit: {@code b} pins the snapshot
+     * {@code a} left, so its CI, which builds {@code a}'s branch, fails until the pin follows.
+     */
+    private static Wiring stoppedOnAStalePin(FixtureUmbrella umbrella) {
+        umbrella.commit("b", ".github/workflows/ci.yml", "on: push\n").push("b");
+        GitHub github = (repo, branch) -> Optional.of(!repo.name().equals("b") ? List.of()
+                : List.of(new Run("ci", "completed", pinsCurrent(umbrella) ? "success" : "failure", "u",
+                head(umbrella, "b"))));
+        boolean[] broken = {true};
+        Release.AtPins atPins = (module, pins, graph) -> broken[0] ? Optional.of(new GateVerdict("builds-at-pins",
+                GateVerdict.Status.REFUSED, "b does not build", "b does not build")) : Optional.empty();
+        Wiring wiring = withGitHub(wiring(served(), Assets.NONE, atPins), github);
+        List<String> lines = lines();
+        assertEquals(Status.STOPPED, run(umbrella, EXECUTE, wiring, lines, "a", "b").status(),
+                String.join("\n", lines));
+        broken[0] = false;
+        return wiring;
+    }
+
+    private static boolean pinsCurrent(FixtureUmbrella umbrella) {
+        String a = read(umbrella.dir("a").resolve("pom.xml"));
+        String held = a.substring(a.indexOf("<version>") + "<version>".length(), a.indexOf("</version>"));
+        return read(umbrella.dir("b").resolve("pom.xml")).contains("<a.version>" + held + "</a.version>");
+    }
+
+    private static String head(FixtureUmbrella umbrella, String path) {
+        return FixtureUmbrella.git(umbrella.dir(path), "rev-parse", "HEAD").out().strip();
+    }
+
+    private static String plainDep(String artifact, String version) {
+        String whole = dep(artifact, version);
+        return whole.substring(whole.indexOf("<dependency>"),
+                whole.indexOf("</dependency>") + "</dependency>".length());
     }
 
     @Test

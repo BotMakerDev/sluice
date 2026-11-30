@@ -34,11 +34,13 @@ A run repairs what it can before refusing, and a preview says what it would do:
   new preview.
 - A module ahead of its origin is pushed, and its CI is waited on (`ci-wait`, minutes) just before its release
   commit; meanwhile the run releases the modules that do not need it. A red run that failed in an upstream gone
-  green since is rerun.
+  green since is rerun. While it waits, a pin its upstreams' releases left behind is moved, committed and pushed, so
+  CI judges the commit that follows them.
 - A module whose upstream the run releases is built, its tests compiled, at its new pins just before its release
   commit.
 - A module its target has not served in time holds back only the modules that need it; `sluice resume` goes on
-  with them, and runs no `after-tag` step twice.
+  with them, and runs no `after-tag` step twice. It first repairs each clean module not yet released, as a run does:
+  a fast-forward, then its stale pins.
 
 Configuration is an optional `sluice.yml` at the umbrella's root. Without one, sluice reads the graph from the
 poms, tags `v{version}` on `main`, and publishes nowhere.

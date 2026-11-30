@@ -3,6 +3,21 @@
 All notable changes to this project are documented here, in the format of
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), with [semantic versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- **`resume` builds a module at all its pins.** An upstream outside the resumed run kept its `-SNAPSHOT` pin in
+  that build, which failed on an artifact no repository serves. It is now pinned at its newest release, as the
+  release commit pins it.
+- **`resume` repairs before it gates**, as `release` does: each clean module not yet release-committed is
+  fast-forwarded when only behind its origin, and its stale pins are moved and committed. No pin moves to an upstream
+  off the release branch, with changes of its own, or stopped between its release commit and its next snapshot.
+  `--dry-run` says what would move and does not judge the CI those pins would replace.
+- **A module waiting on CI follows its upstreams.** The pins an upstream's release moved past are synced, committed
+  and pushed before CI is judged, instead of CI failing on a snapshot its upstream's branch no longer builds. A
+  module whose origin has commits it lacks is left alone.
+
 ## [0.6.0] — 2026-11-27
 
 ### Added

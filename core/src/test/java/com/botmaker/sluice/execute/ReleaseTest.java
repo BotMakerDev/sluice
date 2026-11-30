@@ -312,6 +312,110 @@ class ReleaseTest {
         assertTrue(tags(umbrella, "a").contains("v1.0.1") && tags(umbrella, "b").contains("v0.1.1"));
     }
 
+    /** {@code b}'s CI builds {@code a}'s branch, which the release of {@code a} moves past {@code b}'s pin. */
+    @Test
+    @Tag("slow")
+    void aModuleWhoseCiRunsWhileItsUpstreamIsReleasedHasItsPinsSyncedBeforeItIsJudged() {
+        FixtureUmbrella umbrella = pinned(tmp)
+                .commit("b", ".github/workflows/ci.yml", "on: push\n").push("b");
+        int[] asked = {0};
+        GitHub github = (repo, branch) -> {
+            if (!repo.name().equals("b")) {
+                return Optional.of(List.of());
+            }
+            String head = FixtureUmbrella.git(umbrella.dir("b"), "rev-parse", "HEAD").out().strip();
+            String a = read(umbrella.dir("a").resolve("pom.xml"));
+            String held = a.substring(a.indexOf("<version>") + "<version>".length(), a.indexOf("</version>"));
+            boolean current = read(umbrella.dir("b").resolve("pom.xml"))
+                    .contains("<a.version>" + held + "</a.version>");
+            return Optional.of(++asked[0] < 2 ? List.of(new Run("ci", "in_progress", "", "u", head))
+                    : List.of(new Run("ci", "completed", current ? "success" : "failure", "u", head)));
+        };
+        List<String> lines = lines();
+
+        Outcome done = run(umbrella, EXECUTE, ReleaseFixture.withGitHub(wiring(served()), github), lines, "a", "b");
+
+        assertEquals(Status.DONE, done.status(), String.join("\n", lines));
+        String log = FixtureUmbrella.git(umbrella.dir("b"), "log", "--format=%s", "origin/main").out();
+        assertTrue(log.contains("pins synced to their upstreams' main"), log);
+        assertTrue(show(umbrella, "b", "v0.1.1", "pom.xml").contains("<a.version>v1.0.1</a.version>"));
+    }
+
+    /** {@code b}'s origin takes no push, so the pin sync it is waited on with stays on this machine. */
+    @Test
+    @Tag("slow")
+    void aPinSyncThatCannotBePushedIsNotRecordedByTheUmbrella() throws Exception {
+        FixtureUmbrella umbrella = pinned(tmp)
+                .commit("b", ".github/workflows/ci.yml", "on: push\n").push("b");
+        Path hook = tmp.resolve("remotes").resolve("b.git").resolve("hooks").resolve("pre-receive");
+        Files.createDirectories(hook.getParent());
+        Files.writeString(hook, "#!/bin/sh\nexit 1\n");
+        hook.toFile().setExecutable(true);
+        GitHub github = (repo, branch) -> Optional.of(!repo.name().equals("b") ? List.of()
+                : List.of(new Run("ci", "in_progress", "", "u",
+                FixtureUmbrella.git(umbrella.dir("b"), "rev-parse", "HEAD").out().strip())));
+        List<String> lines = lines();
+
+        Outcome stopped = run(umbrella, EXECUTE, ReleaseFixture.withGitHub(wiring(served()), github), lines,
+                "a", "b");
+
+        assertEquals(Status.STOPPED, stopped.status(), String.join("\n", lines));
+        String unpushed = FixtureUmbrella.git(umbrella.dir("b"), "rev-parse", "HEAD").out().strip();
+        String recorded = FixtureUmbrella.git(umbrella.root(), "ls-tree", "HEAD", "b").out();
+        assertFalse(recorded.contains(unpushed), String.join("\n", lines));
+    }
+
+    /** A commit reaches {@code b}'s origin while the run waits on its CI: a pin sync on top would diverge. */
+    @Test
+    @Tag("slow")
+    void noPinIsSyncedOnAModuleWhoseOriginMovedWhileItWaitedOnCi() {
+        FixtureUmbrella umbrella = pinned(tmp)
+                .commit("b", ".github/workflows/ci.yml", "on: push\n").push("b");
+        boolean[] pushed = {false};
+        GitHub github = (repo, branch) -> {
+            if (!repo.name().equals("b")) {
+                return Optional.of(List.of());
+            }
+            if (!pushed[0]) {
+                pushed[0] = true;
+                Path other = tmp.resolve("other");
+                FixtureUmbrella.git(tmp, "clone", "-q", tmp.resolve("remotes").resolve("b.git").toString(),
+                        other.toString());
+                FixtureUmbrella.git(other, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit",
+                        "-q", "--allow-empty", "-m", "pushed from elsewhere");
+                FixtureUmbrella.git(other, "push", "-q", "origin", "main");
+            }
+            return Optional.of(List.of(new Run("ci", "in_progress", "", "u",
+                    FixtureUmbrella.git(umbrella.dir("b"), "rev-parse", "HEAD").out().strip())));
+        };
+        List<String> lines = lines();
+
+        run(umbrella, EXECUTE, ReleaseFixture.withGitHub(wiring(served()), github), lines, "a", "b");
+
+        String log = FixtureUmbrella.git(umbrella.dir("b"), "log", "--format=%s").out();
+        assertFalse(log.contains("pins synced"), log + String.join("\n", lines));
+    }
+
+    /** The stop comes once {@code a} is released, before {@code b}, which waits on CI, is reached. */
+    @Test
+    @Tag("slow")
+    void aStoppedRunSyncsNoPinOfAModuleWaitingOnCi() {
+        FixtureUmbrella umbrella = pinned(tmp)
+                .commit("b", ".github/workflows/ci.yml", "on: push\n").push("b");
+        GitHub github = (repo, branch) -> Optional.of(!repo.name().equals("b") ? List.of()
+                : List.of(new Run("ci", "in_progress", "", "u",
+                FixtureUmbrella.git(umbrella.dir("b"), "rev-parse", "HEAD").out().strip())));
+        List<String> lines = lines();
+
+        Release.run(umbrella.root(), Requests.parse(List.of("a", "b"), Optional.empty()), EXECUTE,
+                () -> read(umbrella.dir("a").resolve("pom.xml")).contains("<version>1.0.2-SNAPSHOT</version>"),
+                event -> {
+                }, ReleaseFixture.withGitHub(wiring(served()), github));
+
+        String log = FixtureUmbrella.git(umbrella.dir("b"), "log", "--format=%s").out();
+        assertFalse(log.contains("pins synced"), log + String.join("\n", lines));
+    }
+
     private static int indexOf(List<String> lines, String part) {
         for (int i = 0; i < lines.size(); i++) {
             if (lines.get(i).contains(part)) {
