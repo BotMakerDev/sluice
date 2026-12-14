@@ -27,6 +27,8 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 /**
@@ -41,8 +43,9 @@ import java.util.stream.Stream;
  * first (the release would push it anyway, untested). A module whose CI on {@code HEAD} is still running is
  * {@link #pending}: the run {@link #settle}s it just before its release commit, up to {@code ci-wait}, and meanwhile
  * releases every module that does not need it (2026-11-24), so one slow CI holds back only its dependents. A preview
- * pushes nothing and waits for nothing: it says it would. A red run that failed before an upstream went green is
- * rerun (its failed jobs) and waited on.
+ * pushes nothing and waits for nothing: it says it would. A red run that failed before an upstream went green, or
+ * whose failed jobs' logs each say the network failed ({@link #PASSING}: a 429, a 502, a timeout), is rerun (its
+ * failed jobs) and waited on, once.
  */
 public final class CiGate implements Gate {
 
@@ -188,11 +191,52 @@ public final class CiGate implements Gate {
             return skipped(module + ": GitHub did not answer for " + repo + ", CI was not checked");
         }
         GateVerdict verdict = verdict(ctx, module, branch, runs.get(), runsOf);
-        List<Run> rerun = failedInAnUpstream(ctx, module, runs.get(), runsOf);
-        if (verdict.status() == GateVerdict.Status.REFUSED && !rerun.isEmpty()) {
-            verdict = rerun(ctx, module, repo, branch, rerun, verdict, asked, runsOf);
+        if (verdict.status() != GateVerdict.Status.REFUSED) {
+            return verdict;
         }
-        return verdict;
+        List<Run> rerun = failedInAnUpstream(ctx, module, runs.get(), runsOf);
+        if (!rerun.isEmpty()) {
+            return rerun(ctx, module, repo, branch, rerun, "failed before an upstream went green", verdict, asked,
+                    runsOf);
+        }
+        List<Run> red = BranchRuns.of(runs.get(), module.dir().dir()).red();
+        Optional<String> passing = passingFailure(repo, red);
+        return passing.isEmpty() ? verdict : rerun(ctx, module, repo, branch, red,
+                "failed on the network (" + passing.get() + ")", verdict, asked, runsOf);
+    }
+
+    /**
+     * A line of the network failing (a remote that refused too many requests, a server error, a timeout), found
+     * in a failed job's log: the same commit builds once the network answers again.
+     */
+    static final Pattern PASSING = Pattern.compile("status code: (?:429|50[234])|\\b429 Too Many Requests\\b"
+            + "|Too Many Requests \\(429\\)|\\b50[234] (?:Bad Gateway|Service Unavailable|Gateway Time-?out)\\b"
+            + "|Connection reset|Connect(?:ion)? timed out|Read timed out");
+
+    /**
+     * The first line in {@code red}'s failed jobs' logs that says the network failed, when every one of them says
+     * so; empty when one does not or a log could not be read.
+     */
+    private Optional<String> passingFailure(Repo repo, List<Run> red) {
+        Optional<String> first = Optional.empty();
+        for (Run run : red) {
+            Optional<String> line = github.orElseThrow().failedLog(repo, run).flatMap(CiGate::passingLine);
+            if (line.isEmpty()) {
+                return Optional.empty();
+            }
+            first = first.or(() -> line);
+        }
+        return first;
+    }
+
+    /** The first line of {@code log} that says the network failed, its timestamp and job columns left out. */
+    static Optional<String> passingLine(String log) {
+        return log.lines().filter(line -> PASSING.matcher(line).find()).findFirst()
+                .map(line -> {
+                    Matcher at = PASSING.matcher(line);
+                    at.find();
+                    return at.group();
+                });
     }
 
     private static Optional<String> head(Module module) {
@@ -220,12 +264,13 @@ public final class CiGate implements Gate {
      * branch's runs; a preview says it would. {@code refused} stands when GitHub does not take a rerun.
      */
     private GateVerdict rerun(GateContext ctx, Module module, Repo repo, String branch, List<Run> red,
-                              GateVerdict refused, Map<Module, Optional<List<Run>>> asked,
+                              String cause, GateVerdict refused, Map<Module, Optional<List<Run>>> asked,
                               Function<Module, Optional<List<Run>>> runsOf) {
         if (ctx.runner().dryRun()) {
-            return skipped(module + ": its red CI run failed before an upstream went green: a run reruns its "
-                    + "failed jobs and waits up to " + ctx.config().ciWait().toMinutes() + " min; CI was not checked");
+            return skipped(module + ": its red CI run " + cause + ": a run reruns its failed jobs and waits up to "
+                    + ctx.config().ciWait().toMinutes() + " min; CI was not checked");
         }
+        ctx.runner().say(module + ": its red CI run " + cause + ": rerunning its failed jobs");
         for (Run run : red) {
             Optional<String> why = github.orElseThrow().rerunFailed(repo, run);
             if (why.isPresent()) {

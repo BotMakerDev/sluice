@@ -68,4 +68,11 @@ class GitHubTest {
         assertEquals("notes", GitHubRest.existing("{\"id\": 7, \"body\": \"notes\"}").orElseThrow().body());
         assertEquals(Optional.empty(), GitHubRest.existing("{\"message\": \"Not Found\"}"));
     }
+
+    @Test
+    void failedJobsAreThoseThatFailed() {
+        assertEquals(List.of(2L), GitHubRest.failedJobs("{\"total_count\": 2, \"jobs\": [{\"id\": 1, \"conclusion\": "
+                + "\"success\"}, {\"id\": 2, \"conclusion\": \"failure\"}, {\"id\": 3, \"conclusion\": null}]}"));
+        assertEquals(List.of(), GitHubRest.failedJobs("<html>"));
+    }
 }

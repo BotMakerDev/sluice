@@ -3,6 +3,15 @@
 All notable changes to this project are documented here, in the format of
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), with [semantic versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- **A red CI run the network failed is rerun.** When each failed job's log says the network failed (a `429 Too Many
+  Requests` from a repository, a 502, 503 or 504, a connection reset or a timeout), the `ci` gate reruns the failed
+  jobs once and waits for them, as it does for a run an upstream's fix made stale, instead of refusing. A preview says
+  it would.
+
 ## [0.7.0] — 2026-12-14
 
 ### Fixed

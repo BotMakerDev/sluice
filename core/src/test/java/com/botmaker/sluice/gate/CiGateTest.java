@@ -190,6 +190,86 @@ class CiGateTest {
     }
 
     @Test
+    void aRunRerunsARedRunTheNetworkFailedAndWaitsForIt() {
+        String head = Git.line(umbrella.dir("a"), "rev-parse", "HEAD").orElseThrow();
+        String url = "https://github.com/owner/a/actions/runs/88";
+        Run failed = new Run("ci", "completed", "failure", url, head, "", "2026-12-14T19:05:40Z");
+        Run passed = new Run("ci", "completed", "success", url, head, "", "2026-12-14T19:20:00Z");
+        String refusedLog = "build\tInstall\t2026-12-14T19:05:36Z [ERROR] Could not transfer artifact x:y:pom:3.4.0 "
+                + "from/to central (https://repo.maven.apache.org/maven2): status code: 429, reason phrase: Too Many "
+                + "Requests (429)\n";
+        List<String> reran = new ArrayList<>();
+        List<String> said = new ArrayList<>();
+        List<List<Run>> answers = new ArrayList<>(List.of(List.of(failed), List.of(passed)));
+        GitHub github = new GitHub() {
+            @Override
+            public Optional<List<Run>> runs(Repo repo, String branch) {
+                return Optional.of(answers.size() > 1 ? answers.removeFirst() : answers.getFirst());
+            }
+
+            @Override
+            public Optional<String> rerunFailed(Repo repo, Run run) {
+                reran.add(repo + " " + run.id().orElseThrow());
+                return Optional.empty();
+            }
+
+            @Override
+            public Optional<String> failedLog(Repo repo, Run run) {
+                return Optional.of(refusedLog);
+            }
+        };
+        GateContext preview = GateFixture.context(umbrella, Config.defaults(), false, "a");
+        GateContext run = new GateContext(preview.umbrella(), preview.graph(), preview.plan(), preview.config(),
+                new Runner(false, said::add), false);
+
+        GateVerdict verdict = only(new CiGate(Optional.of(github), module -> Optional.of(new Repo("owner",
+                module.name())), Optional.of(d -> true)).check(run));
+
+        assertEquals(List.of("owner/a 88"), reran);
+        assertEquals(Status.OK, verdict.status(), verdict.refusal());
+        assertTrue(said.stream().anyMatch(line -> line.contains("failed on the network (status code: 429)")),
+                said.toString());
+    }
+
+    @Test
+    void aRedRunWhoseLogSaysNothingOfTheNetworkIsNotRerun() {
+        List<String> reran = new ArrayList<>();
+        GitHub github = new GitHub() {
+            @Override
+            public Optional<List<Run>> runs(Repo repo, String branch) {
+                return Optional.of(List.of(FAILED));
+            }
+
+            @Override
+            public Optional<String> rerunFailed(Repo repo, Run run) {
+                reran.add(run.url());
+                return Optional.empty();
+            }
+
+            @Override
+            public Optional<String> failedLog(Repo repo, Run run) {
+                return Optional.of("[ERROR] Tests run: 9, Failures: 1\n[ERROR] expected: <1> but was: <2>\n");
+            }
+        };
+
+        GateVerdict verdict = only(new CiGate(Optional.of(github), module -> Optional.of(new Repo("owner",
+                module.name())), Optional.of(d -> true))
+                .check(executing(GateFixture.context(umbrella, Config.defaults(), false, "a"))));
+
+        assertEquals(Status.REFUSED, verdict.status());
+        assertEquals(List.of(), reran);
+    }
+
+    @Test
+    void passingLinesAreTheNetworksOnly() {
+        assertEquals(Optional.of("status code: 429"), CiGate.passingLine(
+                "x\n[ERROR] ... status code: 429, reason phrase: Too Many Requests (429)\n"));
+        assertEquals(Optional.of("503 Service Unavailable"), CiGate.passingLine("HTTP/1.1 503 Service Unavailable"));
+        assertEquals(Optional.of("Read timed out"), CiGate.passingLine("java.net.SocketTimeoutException: Read timed out"));
+        assertEquals(Optional.empty(), CiGate.passingLine("2026-12-14T19:05:36.1974299Z [ERROR] Tests run: 4290"));
+    }
+
+    @Test
     void nothingFinishedOrNoAnswerSkipped() {
         assertEquals(Status.SKIPPED, verdict(Optional.of(List.of(RUNNING))).status());
         assertEquals(Status.SKIPPED, verdict(Optional.of(List.of())).status());

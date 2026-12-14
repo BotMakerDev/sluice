@@ -60,6 +60,67 @@ final class GitHubRest implements GitHub {
     }
 
     @Override
+    public Optional<String> failedLog(Repo repo, Run run) {
+        Optional<Long> id = run.id();
+        String jobs = "/repos/" + repo.owner() + "/" + repo.name() + "/actions/";
+        Optional<List<Long>> failed = id.flatMap(at -> get(jobs + "runs/" + at + "/jobs?filter=latest&per_page=100"))
+                .map(GitHubRest::failedJobs);
+        if (failed.isEmpty() || failed.get().isEmpty()) {
+            return Optional.empty();
+        }
+        StringBuilder log = new StringBuilder();
+        for (long job : failed.get()) {
+            Optional<String> one = redirected(jobs + "jobs/" + job + "/logs");
+            if (one.isEmpty()) {
+                return Optional.empty();
+            }
+            log.append(one.get()).append('\n');
+        }
+        return Optional.of(log.toString());
+    }
+
+    /** The ids of an answer's jobs that failed; JSON is read as the YAML it also is. */
+    static List<Long> failedJobs(String json) {
+        List<Long> ids = new ArrayList<>();
+        try {
+            Object root = new Load(LoadSettings.builder().build()).loadFromString(json);
+            if (root instanceof Map<?, ?> map && map.get("jobs") instanceof List<?> list) {
+                for (Object item : list) {
+                    if (item instanceof Map<?, ?> job && "failure".equals(text(job, "conclusion"))
+                            && job.get("id") instanceof Number number) {
+                        ids.add(number.longValue());
+                    }
+                }
+            }
+        } catch (RuntimeException unreadable) {
+            // An answer that is not what GitHub documents holds no job.
+        }
+        return List.copyOf(ids);
+    }
+
+    /**
+     * What {@code path} redirects to: GitHub answers a log with a short-lived link to its storage, fetched without
+     * the token.
+     */
+    private Optional<String> redirected(String path) {
+        try {
+            HttpResponse<Void> answer = http.send(request(path).GET().build(), HttpResponse.BodyHandlers.discarding());
+            Optional<String> location = answer.headers().firstValue("Location");
+            if (answer.statusCode() != 302 || location.isEmpty()) {
+                return Optional.empty();
+            }
+            HttpResponse<String> log = http.send(HttpRequest.newBuilder(URI.create(location.get())).timeout(TIMEOUT)
+                    .GET().build(), HttpResponse.BodyHandlers.ofString());
+            return log.statusCode() == 200 ? Optional.of(log.body()) : Optional.empty();
+        } catch (IOException | IllegalArgumentException e) {
+            return Optional.empty();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return Optional.empty();
+        }
+    }
+
+    @Override
     public Optional<String> release(Repo repo, String tag, String body) {
         String json = "{\"tag_name\": " + Json.quote(tag) + ", \"name\": " + Json.quote(tag) + ", \"body\": "
                 + Json.quote(body) + "}";

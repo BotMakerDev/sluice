@@ -153,6 +153,11 @@ public interface GitHub {
         return Optional.of("this GitHub client reruns nothing");
     }
 
+    /** The logs of {@code run}'s failed jobs, one after the other; empty when GitHub could not give them. */
+    default Optional<String> failedLog(Repo repo, Run run) {
+        return Optional.empty();
+    }
+
     /**
      * Creates the release page of {@code tag}, its notes {@code body}. A page the tag already has counts as
      * created (a resumed release asks again), and gets {@code body} when it has no notes yet: the tag's CI may
