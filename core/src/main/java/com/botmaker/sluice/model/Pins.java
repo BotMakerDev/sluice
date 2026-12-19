@@ -32,10 +32,25 @@ final class Pins {
 
     private final List<Module> modules;
     private final Map<Path, PomFile> read = new LinkedHashMap<>();
+    /** Every coordinate a module releases: its pom's, and each of its Maven modules', nested ones too. */
+    private final Map<Coordinate, Module> released = new LinkedHashMap<>();
 
     private Pins(List<Module> modules) {
         this.modules = modules;
         modules.forEach(m -> m.pom().ifPresent(p -> read.put(p.file(), p)));
+        modules.forEach(m -> m.pom().ifPresent(p -> releases(m, p, new HashSet<>())));
+    }
+
+    private void releases(Module module, PomFile pom, Set<Path> seen) {
+        if (!seen.add(pom.file())) {
+            return;
+        }
+        released.putIfAbsent(pom.coordinate(), module);
+        for (Path child : PomReader.modules(pom.file())) {
+            if (Files.isRegularFile(child)) {
+                readOnce(child).ifPresent(childPom -> releases(module, childPom, seen));
+            }
+        }
     }
 
     /** Every edge {@code modules}' poms say, in the order found. */
@@ -104,7 +119,7 @@ final class Pins {
      */
     private void refuseSharedProperties() {
         Map<Pin.Property, Set<Coordinate>> uses = new LinkedHashMap<>();
-        for (PomFile pom : List.copyOf(read.values())) {
+        for (PomFile pom : modules.stream().flatMap(m -> m.pom().stream()).toList()) {
             for (Reference reference : pom.references()) {
                 Matcher property = PROPERTY.matcher(reference.version().orElse(""));
                 if (property.matches()) {
@@ -156,8 +171,9 @@ final class Pins {
         return Optional.of(read.get(file));
     }
 
+    /** The module releasing {@code coordinate}: its own pom's, or one of its Maven modules'. */
     private Optional<Module> byCoordinate(Coordinate coordinate) {
-        return modules.stream().filter(m -> m.coordinate().filter(coordinate::equals).isPresent()).findFirst();
+        return Optional.ofNullable(released.get(coordinate));
     }
 
     /** The module whose directory holds {@code file}. */

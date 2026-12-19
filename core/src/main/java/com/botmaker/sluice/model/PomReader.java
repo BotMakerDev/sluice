@@ -18,6 +18,7 @@ import javax.xml.parsers.DocumentBuilderFactory;
 import javax.xml.parsers.ParserConfigurationException;
 import java.io.IOException;
 import java.io.StringReader;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -66,6 +67,25 @@ public final class PomReader {
                     .map(repository -> text(repository, "url"))
                     .flatMap(Optional::stream)
                     .map(PomReader::withoutSlash)
+                    .toList();
+        } catch (Refusal unreadable) {
+            return List.of();
+        }
+    }
+
+    /**
+     * The poms of the modules {@code pom}'s {@code <modules>} lists, outside any profile, each a directory's
+     * {@code pom.xml} or the file named. An unreadable pom lists none.
+     */
+    public static List<Path> modules(Path pom) {
+        Path file = pom.toAbsolutePath().normalize();
+        try {
+            Element project = parse(file, new InputSource(file.toUri().toString()));
+            return child(project, "modules").map(PomReader::children).orElse(List.of()).stream()
+                    .map(module -> module.getTextContent().strip())
+                    .filter(name -> !name.isEmpty())
+                    .map(name -> file.getParent().resolve(name).normalize())
+                    .map(path -> Files.isDirectory(path) ? path.resolve("pom.xml") : path)
                     .toList();
         } catch (Refusal unreadable) {
             return List.of();

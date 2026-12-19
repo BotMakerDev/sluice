@@ -49,6 +49,31 @@ class PinsTest {
     }
 
     @Test
+    void pinOnAMavenModuleOfAModuleFound() {
+        PlainUmbrella umbrella = new PlainUmbrella(tmp)
+                .module("a", pom("a", "1.0.0-SNAPSHOT", "  <packaging>pom</packaging>\n"
+                        + "  <modules><module>a-plugin</module><module>nested</module></modules>\n"))
+                .file("a/a-plugin/pom.xml", pom("a-plugin", "1.0.0-SNAPSHOT", ""))
+                .file("a/nested/pom.xml", pom("nested", "1.0.0-SNAPSHOT",
+                        "  <packaging>pom</packaging>\n  <modules><module>deep</module></modules>\n"))
+                .file("a/nested/deep/pom.xml", pom("deep", "1.0.0-SNAPSHOT", ""))
+                .module("b", pom("b", "1.0.0-SNAPSHOT",
+                        "  <properties><plugin.version>1.0.0-SNAPSHOT</plugin.version></properties>\n"
+                                + dep("a-plugin", "${plugin.version}")))
+                .module("c", pom("c", "1.0.0-SNAPSHOT", dep("deep", "1.0.0-SNAPSHOT")));
+
+        List<Edge> edges = Graph.build(umbrella.layout(), Config.defaults()).edges();
+
+        assertEquals(2, edges.size(), edges.toString());
+        Edge plugin = edges.stream().filter(e -> e.downstream().name().equals("b")).findFirst().orElseThrow();
+        assertEquals("a", plugin.upstream().name());
+        assertEquals(List.of(new Pin.Property(pomOf("b"), "plugin.version")), plugin.pins());
+        Edge deep = edges.stream().filter(e -> e.downstream().name().equals("c")).findFirst().orElseThrow();
+        assertEquals("a", deep.upstream().name());
+        assertEquals(List.of(new Pin.Literal(pomOf("c"), new Coordinate("g", "deep"))), deep.pins());
+    }
+
+    @Test
     void literalPinFound() {
         PlainUmbrella umbrella = new PlainUmbrella(tmp)
                 .module("a", pom("a", "1.0.0-SNAPSHOT", ""))

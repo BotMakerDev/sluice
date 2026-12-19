@@ -3,6 +3,15 @@
 All notable changes to this project are documented here, in the format of
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), with [semantic versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- **A pin on a module's Maven module is found.** A repository whose pom lists `<modules>` releases each of their
+  coordinates too, nested ones included, so a pom that depends on `g.repo:repo-plugin` (not on the repository's own
+  coordinate) is an edge to that repository: `sync-pins` moves its pin, and a release owes the dependent.
+  Before, such a pin was invisible.
+
 ## [0.8.0] — 2026-12-14
 
 ### Changed
