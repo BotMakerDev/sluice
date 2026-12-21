@@ -25,14 +25,20 @@ public final class CleanGate implements Gate {
     private static final int LISTED = 5;
 
     private final Set<String> touched;
+    private final boolean stashing;
 
     public CleanGate() {
-        this(Set.of());
+        this(Set.of(), false);
     }
 
-    /** @param touched the modules a resumed run stopped in, by name: they may hold half a step, so go unchecked */
-    public CleanGate(Set<String> touched) {
+    /**
+     * @param touched  the modules a resumed run stopped in, by name: they may hold half a step, so go unchecked
+     * @param stashing a preview of a run with {@code --stash}: uncommitted changes are said to be stashed for it,
+     *                 not refused
+     */
+    public CleanGate(Set<String> touched, boolean stashing) {
         this.touched = Set.copyOf(touched);
+        this.stashing = stashing;
     }
 
     @Override
@@ -58,6 +64,9 @@ public final class CleanGate implements Gate {
             Proc.Result status = Git.run(dir, "status", "--porcelain", "--untracked-files=no");
             if (!status.ok()) {
                 verdicts.add(skipped(module + ": git status failed, its tree was not checked"));
+            } else if (!status.lines().isEmpty() && stashing) {
+                verdicts.add(ok(module + " has " + status.lines().size() + " uncommitted file(s): --stash holds "
+                        + "them aside for the run and gives them back at its end"));
             } else if (!status.lines().isEmpty()) {
                 List<String> files = status.lines();
                 String more = files.size() > LISTED ? "\n     … and " + (files.size() - LISTED) + " more" : "";

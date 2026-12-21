@@ -21,6 +21,7 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -150,6 +151,25 @@ class ReleaseTest {
 
         assertTrue(show(umbrella, "a", "v1.0.1", "pom.xml").contains("<baseline>1.0.0</baseline>"));
         assertTrue(read(umbrella.dir("a").resolve("pom.xml")).contains("<baseline>1.0.1</baseline>"));
+    }
+
+    /** --stash releases what is committed and gives the uncommitted change back, outside every commit and tag. */
+    @Test
+    @Tag("slow")
+    void stashHoldsUncommittedChangesForTheRun() throws IOException {
+        FixtureUmbrella umbrella = FixtureUmbrella.create(tmp)
+                .module("a", pom("a", "1.0.1-SNAPSHOT", "")).tag("a", "v1.0.0")
+                .commit("a", "src/A.java", "class A {}\n").push("a");
+        Files.writeString(umbrella.dir("a").resolve("src/A.java"), "class A { int held; }\n");
+        List<String> lines = lines();
+        Release.Options stashing = new Release.Options(true, false, Optional.empty(), true, true);
+
+        Outcome outcome = run(umbrella, stashing, served(), lines, "a");
+
+        assertEquals(Status.DONE, outcome.status(), String.join("\n", lines));
+        assertFalse(show(umbrella, "a", "v1.0.1", "src/A.java").contains("held"));
+        assertEquals("class A { int held; }\n", read(umbrella.dir("a").resolve("src/A.java")));
+        assertEquals("", FixtureUmbrella.git(umbrella.dir("a"), "stash", "list").out().strip());
     }
 
     @Test

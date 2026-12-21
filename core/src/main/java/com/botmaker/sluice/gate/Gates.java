@@ -15,6 +15,7 @@ import com.botmaker.sluice.spi.PublishTarget;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -42,7 +43,15 @@ public final class Gates {
     /** The same, each module's GitHub repository {@code repos}'s. */
     public static List<Gate> standard(Config config, Function<Module, PublishTarget> targets,
                                       Optional<GitHub> github, Function<Module, Optional<Repo>> repos) {
-        List<Gate> gates = new ArrayList<>(List.of(new CleanGate(), new OwedGate(), new PinsAtMainGate(),
+        return standard(config, targets, github, repos, false);
+    }
+
+    /** The same, uncommitted changes said to be stashed when {@code stashing}: a preview of a run with --stash. */
+    public static List<Gate> standard(Config config, Function<Module, PublishTarget> targets,
+                                      Optional<GitHub> github, Function<Module, Optional<Repo>> repos,
+                                      boolean stashing) {
+        List<Gate> gates = new ArrayList<>(List.of(new CleanGate(Set.of(), stashing), new OwedGate(),
+                new PinsAtMainGate(),
                 new TextPinGate(), new ChangelogGate(), new CiGate(github, repos), new PinsResolveGate(targets),
                 new TargetGate(targets)));
         config.gates().forEach(command -> gates.add(new CommandGate(command)));

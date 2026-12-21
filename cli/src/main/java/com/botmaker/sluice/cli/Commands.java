@@ -85,6 +85,10 @@ final class Commands {
         @Option(names = "--no-wait", description = "Do not wait for a publish a later module resolves from.")
         private boolean noWait;
 
+        @Option(names = "--stash", description = "Stash each released module's uncommitted tracked changes for the "
+                + "run and give them back at its end, rather than refuse them.")
+        private boolean stash;
+
         Requests requests() {
             if (all == null && modules.isEmpty()) {
                 throw new ParameterException(spec.commandLine(), "say what to release: --all LEVEL or --module NAME");
@@ -98,7 +102,7 @@ final class Commands {
             }
             Optional<Dependents> dependents = withDependents ? Optional.of(Dependents.ADD)
                     : noDependents ? Optional.of(Dependents.LEAVE) : Optional.empty();
-            return new Options(execute, force, dependents, !noWait);
+            return new Options(execute, force, dependents, !noWait, stash);
         }
 
         private Optional<Level> level() {
@@ -205,6 +209,10 @@ final class Commands {
         @Option(names = "--dry-run", description = "Say what the resume would do; write nothing.")
         private boolean dryRun;
 
+        @Option(names = "--stash", description = "Stash the uncommitted tracked changes of each module the stopped "
+                + "run never touched, and give them back at the resume's end.")
+        private boolean stash;
+
         @Override
         public boolean writes() {
             return !dryRun;
@@ -215,7 +223,7 @@ final class Commands {
             PrintWriter out = spec.commandLine().getOut();
             Console console = new Console(out, false);
             Engine engine = Main.of(spec).engine();
-            Options options = new Options(!dryRun, force, Optional.empty(), !noWait);
+            Options options = new Options(!dryRun, force, Optional.empty(), !noWait, stash);
             return Main.stoppable(out, stop -> {
                 Outcome outcome = engine.resume(umbrella.root(), options, stop::get, console);
                 console.ended(outcome);

@@ -5,6 +5,14 @@ All notable changes to this project are documented here, in the format of
 
 ## [Unreleased]
 
+### Added
+
+- **`release --stash` and `resume --stash`.** A module released with uncommitted tracked changes has them stashed
+  before the run repairs or gates, and given back at its end, however it ends; the release commits and tags only what
+  is committed. A change that does not apply back stays in the module's `git stash list` ("sluice: held during a
+  release"), and the run says so. `preview --stash` says each such module is held, not refused. A resume stashes only
+  the modules the stopped run never touched. Without the flag the clean gate refuses, as before.
+
 ### Fixed
 
 - **A pin on a module's Maven module is found.** A repository whose pom lists `<modules>` releases each of their

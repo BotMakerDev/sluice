@@ -15,6 +15,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.List;
+import java.util.Set;
 
 import static com.botmaker.sluice.testing.GateFixture.check;
 import static com.botmaker.sluice.testing.GateFixture.only;
@@ -52,6 +53,17 @@ class CleanGateTest {
 
         assertEquals(Status.REFUSED, verdict.status());
         assertTrue(verdict.refusal().contains("pom.xml"), verdict.refusal());
+    }
+
+    /** A preview of a run with --stash says the change is held aside, and lets the run go on. */
+    @Test
+    void dirtyTreeStashedWhenStashing() throws IOException {
+        Files.writeString(umbrella.dir("a").resolve("pom.xml"), "<!-- not committed -->\n", StandardOpenOption.APPEND);
+
+        GateVerdict verdict = only(check(new CleanGate(Set.of(), true), umbrella, Config.defaults(), "a"));
+
+        assertEquals(Status.OK, verdict.status(), verdict.toString());
+        assertTrue(verdict.toString().contains("--stash"), verdict.toString());
     }
 
     /** The release commits only what it changes: an editor's or a build's file reaches no commit of it. */

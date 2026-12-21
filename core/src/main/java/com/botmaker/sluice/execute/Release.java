@@ -88,8 +88,16 @@ public final class Release {
      * @param dependents     what to do with each dependent a release owes; empty: what {@code sluice.yml}'s
      *                       {@code owed} says
      * @param waitForTargets wait for each target a later module of the run resolves from
+     * @param stash          stash each released module's uncommitted tracked changes for the run and give them back
+     *                       at its end, rather than refuse them
      */
-    public record Options(boolean execute, boolean force, Optional<Dependents> dependents, boolean waitForTargets) {
+    public record Options(boolean execute, boolean force, Optional<Dependents> dependents, boolean waitForTargets,
+                          boolean stash) {
+
+        /** A run that stashes nothing. */
+        public Options(boolean execute, boolean force, Optional<Dependents> dependents, boolean waitForTargets) {
+            this(execute, force, dependents, waitForTargets, false);
+        }
 
         /** What this run does with an owed dependent under {@code config}. */
         public Dependents dependents(Config config) {
@@ -169,6 +177,18 @@ public final class Release {
         Config config = ConfigLoader.load(umbrella);
         Graph graph = Graph.build(UmbrellaLayout.of(umbrella), config);
         Plan plan = Decider.decide(graph, config, requests, options.dependents(config));
+        if (!options.execute() || !options.stash() || plan.releasing().isEmpty()) {
+            return run(umbrella, requests, options, stop, events, wiring, config, graph, plan);
+        }
+        // Stashed before the repair, which changes only a clean module, and given back however the run ends.
+        Runner runner = new Runner(false, line -> events.accept(new Event.Line(line)));
+        try (Stash ignored = Stash.hold(plan.releasing().keySet(), runner)) {
+            return run(umbrella, requests, options, stop, events, wiring, config, graph, plan);
+        }
+    }
+
+    private static Outcome run(Path umbrella, Requests requests, Options options, BooleanSupplier stop,
+                               Consumer<Event> events, Wiring wiring, Config config, Graph graph, Plan plan) {
         if (options.execute() && !plan.releasing().isEmpty()) {
             Runner runner = new Runner(false, line -> events.accept(new Event.Line(line)), stop);
             boolean repaired;
@@ -191,8 +211,9 @@ public final class Release {
         Session session = new Session(umbrella, config, graph, plan, options, stop, events, wiring);
         List<Entry> entries = plan.releasing().entrySet().stream()
                 .map(e -> new Entry(e.getKey().name(), e.getValue(), Stage.DECIDED, "")).toList();
-        return session.release(Gates.standard(config, session.targets, session.github, wiring.repos()), plan,
-                entries);
+        // A run stashed its changes already: one its stash missed is refused, not said to be stashed.
+        return session.release(Gates.standard(config, session.targets, session.github, wiring.repos(),
+                options.stash() && !options.execute()), plan, entries);
     }
 
     /**
@@ -230,7 +251,7 @@ public final class Release {
         GateContext ctx = new GateContext(umbrella, graph, plan, config, new Runner(true, line -> {
         }), options.force());
         return new Preview(plan, Gates.run(ctx, Gates.standard(config, wiring.targets().apply(config),
-                wiring.github().get(), wiring.repos())));
+                wiring.github().get(), wiring.repos(), options.stash())));
     }
 
     /**
@@ -258,6 +279,21 @@ public final class Release {
         }
         Config config = ConfigLoader.load(umbrella);
         Graph graph = Graph.build(UmbrellaLayout.of(umbrella), config);
+        if (!options.execute() || !options.stash()) {
+            return resume(umbrella, options, stop, events, wiring, file, state, config, graph);
+        }
+        // Only a module the stopped run never touched: one it stopped in may hold its own half step uncommitted.
+        Set<String> untouched = state.modules().stream()
+                .filter(entry -> entry.stage() == Stage.DECIDED && entry.detail().isEmpty())
+                .map(Entry::module).collect(Collectors.toSet());
+        List<Module> stashed = graph.modules().stream().filter(m -> untouched.contains(m.name())).toList();
+        try (Stash ignored = Stash.hold(stashed, new Runner(false, line -> events.accept(new Event.Line(line))))) {
+            return resume(umbrella, options, stop, events, wiring, file, state, config, graph);
+        }
+    }
+
+    private static Outcome resume(Path umbrella, Options options, BooleanSupplier stop, Consumer<Event> events,
+                                  Wiring wiring, Path file, ReleaseState state, Config config, Graph graph) {
         Repaired repaired = repair(umbrella, graph, config, state, options, stop, events, wiring);
         if (repaired.changed()) {
             graph = Graph.build(UmbrellaLayout.of(umbrella), config);
@@ -301,7 +337,8 @@ public final class Release {
         // A preview moved no pin, so CI on the HEAD it would replace says nothing.
         CiGate ci = new CiGate(session.github, wiring.repos(),
                 options.execute() ? Set.<String>of() : repaired.repinned());
-        return session.release(List.of(new CleanGate(touched), ci), new Plan(undecided, List.of()), entries);
+        return session.release(List.of(new CleanGate(touched, options.stash() && !options.execute()), ci),
+                new Plan(undecided, List.of()), entries);
     }
 
     /**
