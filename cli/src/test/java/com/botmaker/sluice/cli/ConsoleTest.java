@@ -28,7 +28,7 @@ class ConsoleTest {
         Console console = new Console(new PrintWriter(text), false, verbose);
         GATES.forEach(v -> console.accept(new Event.Verdict(v)));
         console.accept(new Event.Line("after the gates"));
-        return text.toString();
+        return text.toString().replace(System.lineSeparator(), "\n");
     }
 
     @Test
