@@ -132,6 +132,10 @@ final class Commands {
         @Mixin
         Selection selection;
 
+        @Option(names = "--verbose", description = "Say every gate's verdict as it comes, passes included, rather "
+                + "than refusals first and the passes counted.")
+        boolean verbose;
+
         abstract boolean execute();
 
         boolean why() {
@@ -148,7 +152,7 @@ final class Commands {
             Requests requests = selection.requests();
             Options options = selection.options(execute());
             PrintWriter out = spec.commandLine().getOut();
-            Console console = new Console(out, why());
+            Console console = new Console(out, why(), verbose);
             Engine engine = Main.of(spec).engine();
             return Main.stoppable(out, stop -> {
                 Outcome outcome = engine.run(umbrella.root(), requests, options, stop::get, console);

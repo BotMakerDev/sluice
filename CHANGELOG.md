@@ -17,6 +17,12 @@ All notable changes to this project are documented here, in the format of
   pins rather than being refused by `builds-at-pins`. Its decided reason says which named module it is an upstream of.
   An unchanged upstream is left; `--all` already names every module.
 
+### Changed
+
+- **`preview`, `why` and `release` say the gates' verdicts as a summary.** Once the gates are done: refusals first,
+  then forced, then skipped, each with its line, and the passes as one `[OK] N checks passed: gate xN, …` line.
+  `--verbose` says every verdict as it comes, as before.
+
 ### Fixed
 
 - **A pin on a module's Maven module is found.** A repository whose pom lists `<modules>` releases each of their

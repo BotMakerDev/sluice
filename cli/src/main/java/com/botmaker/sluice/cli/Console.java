@@ -10,32 +10,74 @@ import com.botmaker.sluice.execute.Event;
 import com.botmaker.sluice.execute.Release.Outcome;
 import com.botmaker.sluice.execute.ReleaseState;
 import com.botmaker.sluice.gate.GateVerdict;
+import com.botmaker.sluice.gate.GateVerdict.Status;
 import com.botmaker.sluice.model.Edge;
 
 import java.io.PrintWriter;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.function.Consumer;
+import java.util.stream.Collectors;
 
-/** A release's events as terminal lines. */
+/**
+ * A release's events as terminal lines. Gate verdicts are held until the gates are done, then said refusals first,
+ * then forced, then skipped, and the passes as one count by gate; verbose says each as it comes.
+ */
 final class Console implements Consumer<Event> {
+
+    /** The order held verdicts are said in; passes are counted, not listed. */
+    private static final List<Status> SAID = List.of(Status.REFUSED, Status.FORCED, Status.SKIPPED);
 
     private final PrintWriter out;
     private final boolean why;
+    private final boolean verbose;
+    private final List<GateVerdict> held = new ArrayList<>();
 
     /** @param why also say why each module is released or left, and which dependents a release owes */
     Console(PrintWriter out, boolean why) {
+        this(out, why, false);
+    }
+
+    /** @param verbose say every verdict, passes included, in the order the gates give them */
+    Console(PrintWriter out, boolean why, boolean verbose) {
         this.out = out;
         this.why = why;
+        this.verbose = verbose;
     }
 
     @Override
     public void accept(Event event) {
+        if (!(event instanceof Event.Verdict)) {
+            sayHeld();
+        }
         switch (event) {
             case Event.Decided decided -> decided(decided.plan());
-            case Event.Verdict verdict -> verdict(verdict.verdict());
+            case Event.Verdict verdict when verbose -> verdict(verdict.verdict());
+            case Event.Verdict verdict -> held.add(verdict.verdict());
             case Event.Reached reached -> out.println(reached.module() + ": " + words(reached.stage().name()));
             case Event.Line line -> out.println(line.text());
         }
         out.flush();
+    }
+
+    /** The verdicts held since the last other event: refusals first, the passes as one line. */
+    private void sayHeld() {
+        if (held.isEmpty()) {
+            return;
+        }
+        for (Status status : SAID) {
+            held.stream().filter(v -> v.status() == status).forEach(this::verdict);
+        }
+        Map<String, Long> passed = held.stream().filter(v -> v.status() == Status.OK)
+                .collect(Collectors.groupingBy(GateVerdict::gate, LinkedHashMap::new, Collectors.counting()));
+        if (!passed.isEmpty()) {
+            out.println("[OK] " + passed.values().stream().mapToLong(Long::longValue).sum() + " checks passed: "
+                    + passed.entrySet().stream().map(e -> e.getKey() + (e.getValue() > 1 ? " x" + e.getValue() : ""))
+                    .collect(Collectors.joining(", ")) + " (--verbose says each)");
+        }
+        held.clear();
     }
 
     private void decided(Plan plan) {
@@ -65,6 +107,7 @@ final class Console implements Consumer<Event> {
 
     /** The run's last lines: how it ended and where its files are. */
     void ended(Outcome outcome) {
+        sayHeld();
         out.println(switch (outcome.status()) {
             case DONE -> "done";
             case PREVIEWED -> "previewed: nothing was written; sluice release, with the same flags, releases it";
