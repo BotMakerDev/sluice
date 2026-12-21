@@ -7,6 +7,8 @@ All notable changes to this project are documented here, in the format of
 
 ### Added
 
+- **sluice-desktop's Release tab ticks `--with-upstreams` and `--stash`**, as the command takes them; the command
+  line under the flags spells both, and a resume keeps `--stash`.
 - **`release --stash` and `resume --stash`.** A module released with uncommitted tracked changes has them stashed
   before the run repairs or gates, and given back at its end, however it ends; the release commits and tags only what
   is committed. A change that does not apply back stays in the module's `git stash list` ("sluice: held during a

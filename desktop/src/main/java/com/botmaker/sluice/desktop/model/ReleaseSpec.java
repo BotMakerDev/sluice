@@ -25,9 +25,11 @@ import java.util.Optional;
  * @param force          {@code --force}
  * @param dependents     {@code --with-dependents}, {@code --no-dependents}, or neither
  * @param noWait         {@code --no-wait}
+ * @param withUpstreams  {@code --with-upstreams}: each changed upstream of a module named, at a patch
+ * @param stash          {@code --stash}: uncommitted changes held aside for the run
  */
 public record ReleaseSpec(Optional<Level> all, Map<String, String> picked, boolean force,
-                          DependentsFlag dependents, boolean noWait) {
+                          DependentsFlag dependents, boolean noWait, boolean withUpstreams, boolean stash) {
 
     /** What the run does with an owed dependent: what {@code sluice.yml} says, or a flag. */
     public enum DependentsFlag {
@@ -81,12 +83,13 @@ public record ReleaseSpec(Optional<Level> all, Map<String, String> picked, boole
 
     /** The requests the command line below means. */
     public Requests requests() {
-        return Requests.parse(moduleArgs(), all);
+        Requests requests = Requests.parse(moduleArgs(), all);
+        return withUpstreams ? requests.andUpstreams() : requests;
     }
 
     /** How a run of it goes; a preview reads none of {@code execute}. */
     public Release.Options options(boolean execute) {
-        return new Release.Options(execute, force, dependents.dependents(), !noWait);
+        return new Release.Options(execute, force, dependents.dependents(), !noWait, stash);
     }
 
     /** {@code sluice preview --all minor --module core=1.2.0 --force}: the same run from a terminal, as a preview. */
@@ -116,6 +119,9 @@ public record ReleaseSpec(Optional<Level> all, Map<String, String> picked, boole
         if (dependents != DependentsFlag.CONFIG) {
             words.add(dependents.flag());
         }
+        if (withUpstreams) {
+            words.add("--with-upstreams");
+        }
         flags(words);
         return String.join(" ", words);
     }
@@ -126,6 +132,9 @@ public record ReleaseSpec(Optional<Level> all, Map<String, String> picked, boole
         }
         if (noWait) {
             words.add("--no-wait");
+        }
+        if (stash) {
+            words.add("--stash");
         }
     }
 

@@ -84,6 +84,8 @@ public final class ReleaseTab extends BorderPane {
     private final CheckBox force = new CheckBox("--force");
     private final ComboBox<DependentsFlag> dependents = new ComboBox<>();
     private final CheckBox noWait = new CheckBox("--no-wait");
+    private final CheckBox withUpstreams = new CheckBox("--with-upstreams");
+    private final CheckBox stash = new CheckBox("--stash");
     private final TableView<Row> table = new TableView<>();
     private final Label commandLine = new Label();
     private final Button preview = new Button("Preview");
@@ -151,11 +153,11 @@ public final class ReleaseTab extends BorderPane {
         dependents.getItems().setAll(DependentsFlag.values());
         dependents.setValue(DependentsFlag.CONFIG);
         dependents.valueProperty().addListener((o, was, is) -> specChanged());
-        for (CheckBox box : List.of(force, noWait)) {
+        for (CheckBox box : List.of(force, noWait, withUpstreams, stash)) {
             box.selectedProperty().addListener((o, was, is) -> specChanged());
         }
         force.getStyleClass().add("danger");
-        FlowPane flags = new FlowPane(12, 8, all, level, dependents, force, noWait);
+        FlowPane flags = new FlowPane(12, 8, all, level, dependents, withUpstreams, force, noWait, stash);
         flags.setAlignment(Pos.CENTER_LEFT);
         flags.getStyleClass().add("flag-box");
 
@@ -305,7 +307,8 @@ public final class ReleaseTab extends BorderPane {
             }
         }
         return new ReleaseSpec(all.isSelected() ? Optional.ofNullable(level.getValue()) : Optional.empty(), picked,
-                force.isSelected(), dependents.getValue(), noWait.isSelected());
+                force.isSelected(), dependents.getValue(), noWait.isSelected(), withUpstreams.isSelected(),
+                stash.isSelected());
     }
 
     void request(String module, String request) {
