@@ -50,7 +50,8 @@ public final class Gates {
     public static List<Gate> standard(Config config, Function<Module, PublishTarget> targets,
                                       Optional<GitHub> github, Function<Module, Optional<Repo>> repos,
                                       boolean stashing) {
-        List<Gate> gates = new ArrayList<>(List.of(new CleanGate(Set.of(), stashing), new OwedGate(),
+        List<Gate> gates = new ArrayList<>(List.of(new ToolGate(ToolGate.Running.of(Gates.class), repos),
+                new CleanGate(Set.of(), stashing), new OwedGate(),
                 new PinsAtMainGate(),
                 new TextPinGate(), new ChangelogGate(), new CiGate(github, repos), new PinsResolveGate(targets),
                 new TargetGate(targets)));

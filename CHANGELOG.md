@@ -16,6 +16,10 @@ All notable changes to this project are documented here, in the format of
   since its newest tag and was not asked for is released at its next patch, so the named module builds at released
   pins rather than being refused by `builds-at-pins`. Its decided reason says which named module it is an upstream of.
   An unchanged upstream is left; `--all` already names every module.
+- **Gate `tool`.** When one of the umbrella's modules is sluice's own repository (the one its jar's manifest names),
+  a sluice older than that module's newest release is refused: it would release by rules the newer one changed.
+  `sluice update`, or the module's own jar, mends it; `--force` lifts it. A `-SNAPSHOT` build counts as the release
+  it leads to; an IDE run, or an umbrella without sluice in it, has nothing to check.
 
 ### Changed
 

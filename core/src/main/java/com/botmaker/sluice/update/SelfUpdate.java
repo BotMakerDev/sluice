@@ -114,7 +114,7 @@ public final class SelfUpdate {
     private static SelfUpdate of(Class<?> anchor, String jarAsset, Host host) {
         Package pkg = anchor.getPackage();
         Optional<Path> jar = jar(anchor);
-        Optional<Repo> home = jar.flatMap(SelfUpdate::manifestUrl).flatMap(Repo::ofRemote);
+        Optional<Repo> home = home(anchor);
         Releases releases = home.map(Releases::github).orElse(NOWHERE);
         return new SelfUpdate(releases, host, Install.of(jar.orElse(null), host),
                 Optional.ofNullable(pkg.getImplementationVersion()), jarAsset);
@@ -387,6 +387,11 @@ public final class SelfUpdate {
         } catch (AtomicMoveNotSupportedException e) {
             Files.move(from, to, StandardCopyOption.REPLACE_EXISTING);
         }
+    }
+
+    /** The repository the jar {@code anchor} was loaded from names as its home; empty outside a jar. */
+    public static Optional<Repo> home(Class<?> anchor) {
+        return jar(anchor).flatMap(SelfUpdate::manifestUrl).flatMap(Repo::ofRemote);
     }
 
     /** The jar {@code anchor} was loaded from, or empty outside one. */
