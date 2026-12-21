@@ -79,6 +79,10 @@ final class Commands {
                 + "keeps its released pins, its branch's pin follows.")
         private boolean noDependents;
 
+        @Option(names = "--with-upstreams", description = "Also release, at a patch, every upstream of a named "
+                + "module that changed since its newest tag, so the named one builds at released pins.")
+        private boolean withUpstreams;
+
         @Option(names = "--force", description = "Go on past a refused gate (never past one that could not run).")
         private boolean force;
 
@@ -93,7 +97,8 @@ final class Commands {
             if (all == null && modules.isEmpty()) {
                 throw new ParameterException(spec.commandLine(), "say what to release: --all LEVEL or --module NAME");
             }
-            return Requests.parse(modules, level());
+            Requests requests = Requests.parse(modules, level());
+            return withUpstreams ? requests.andUpstreams() : requests;
         }
 
         Options options(boolean execute) {

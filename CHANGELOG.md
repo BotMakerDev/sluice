@@ -12,6 +12,10 @@ All notable changes to this project are documented here, in the format of
   is committed. A change that does not apply back stays in the module's `git stash list` ("sluice: held during a
   release"), and the run says so. `preview --stash` says each such module is held, not refused. A resume stashes only
   the modules the stopped run never touched. Without the flag the clean gate refuses, as before.
+- **`--with-upstreams`.** Each upstream of a module named (by `--module` or an alias), direct or not, that changed
+  since its newest tag and was not asked for is released at its next patch, so the named module builds at released
+  pins rather than being refused by `builds-at-pins`. Its decided reason says which named module it is an upstream of.
+  An unchanged upstream is left; `--all` already names every module.
 
 ### Fixed
 

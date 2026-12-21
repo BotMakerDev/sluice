@@ -73,6 +73,34 @@ class DecideTest {
     }
 
     @Test
+    void withUpstreamsAddsAChangedUpstreamOfANamedModuleAtAPatch() {
+        aAndItsDependent();
+        umbrella.commit("a", "src/A.java", "class A {}\n").commit("b", "src/B.java", "class B {}\n");
+        Graph graph = Graph.build(UmbrellaLayout.of(umbrella.root()), config);
+
+        Plan alone = Decider.decide(graph, config, Requests.parse(List.of("b=minor"), Optional.empty()),
+                Dependents.LIST);
+        Plan with = Decider.decide(graph, config,
+                Requests.parse(List.of("b=minor"), Optional.empty()).andUpstreams(), Dependents.LIST);
+
+        assertEquals(Map.of("b", "1.1.0"), releasing(alone));
+        assertEquals(Map.of("a", "1.0.1", "b", "1.1.0"), releasing(with));
+        assertTrue(of(with, "a").reason().startsWith(Decider.ADDED + "an upstream of b"), of(with, "a").reason());
+    }
+
+    @Test
+    void withUpstreamsLeavesAnUnchangedUpstream() {
+        aAndItsDependent();
+        umbrella.commit("b", "src/B.java", "class B {}\n");
+        Graph graph = Graph.build(UmbrellaLayout.of(umbrella.root()), config);
+
+        Plan with = Decider.decide(graph, config,
+                Requests.parse(List.of("b=minor"), Optional.empty()).andUpstreams(), Dependents.LIST);
+
+        assertEquals(Map.of("b", "1.1.0"), releasing(with), of(with, "a").reason());
+    }
+
+    @Test
     void changedSinceTagReleasesNextPatch() {
         umbrella.module("a", pom("a", "1.0.0", "")).tag("a", "v1.0.0")
                 .commit("a", "src/A.java", "class A {}\n");

@@ -13,12 +13,15 @@ import com.botmaker.sluice.model.Graph;
 import com.botmaker.sluice.model.Module;
 import com.botmaker.sluice.model.TagOrder;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
@@ -29,6 +32,8 @@ import java.util.stream.Collectors;
  *   <li>Asked for by number: released at that number, changed or not.</li>
  *   <li>Asked for by level, by name or by {@code --all}: released when it changed or is owed; skipped, with the
  *       reason, when a tag would publish what the last one did.</li>
+ *   <li>An upstream of a module named, not asked for, with {@link Requests#withUpstreams()}: released at its next
+ *       patch when it changed since its newest tag.</li>
  *   <li>Owed and not asked for: as {@code dependents} says, released at its next patch ({@link Dependents#ADD}),
  *       left with its branch's pin following ({@link Dependents#LEAVE}), or listed as owed for a gate to refuse
  *       ({@link Dependents#LIST}).</li>
@@ -51,6 +56,8 @@ public final class Decider {
         Map<Module, Optional<Version>> newest = new HashMap<>();
         Changes changes = new Changes(graph, config,
                 m -> newest.computeIfAbsent(m, k -> Tags.newest(k, config.tagPattern())));
+
+        Map<Module, Module> upstreamOf = requests.withUpstreams() ? upstreamsOf(graph, named.keySet()) : Map.of();
 
         Map<Module, Version> releasing = new LinkedHashMap<>();
         List<Decision> decisions = new ArrayList<>();
@@ -84,6 +91,10 @@ public final class Decider {
                 reason = change.kind().releasable() ? change.why() : owedBy(owed, releasing);
             } else if (request.isPresent()) {
                 reason = change.why() + ": a tag would publish the same artifact";
+            } else if (upstreamOf.containsKey(module) && change.kind().releasable()) {
+                // Left out, the named module would build at this one's newest tag, without what changed since.
+                release = Optional.of(next(module, newest.get(module), Level.PATCH));
+                reason = ADDED + "an upstream of " + upstreamOf.get(module) + " (--with-upstreams): " + change.why();
             } else if (!owed.isEmpty() && dependents == Dependents.ADD) {
                 release = Optional.of(next(module, newest.get(module), Level.PATCH));
                 reason = ADDED + owedBy(owed, releasing);
@@ -119,6 +130,23 @@ public final class Decider {
         return module.version().map(v -> v.endsWith(SNAPSHOT) ? v.substring(0, v.length() - SNAPSHOT.length()) : v)
                 .flatMap(Version::parse).filter(v -> v.compareTo(fromZero) > 0)
                 .orElse(fromZero);
+    }
+
+    /** Every module {@code named} depend on, directly or not, each by the first named module found above it. */
+    private static Map<Module, Module> upstreamsOf(Graph graph, Set<Module> named) {
+        Map<Module, Module> upstreamOf = new LinkedHashMap<>();
+        Deque<Module> toWalk = new ArrayDeque<>(named);
+        while (!toWalk.isEmpty()) {
+            Module module = toWalk.removeFirst();
+            Module namedOne = named.contains(module) ? module : upstreamOf.get(module);
+            for (Edge edge : graph.upstreams(module)) {
+                Module upstream = edge.upstream();
+                if (!named.contains(upstream) && upstreamOf.putIfAbsent(upstream, namedOne) == null) {
+                    toWalk.addLast(upstream);
+                }
+            }
+        }
+        return upstreamOf;
     }
 
     private static String owedBy(List<Edge> owed, Map<Module, Version> releasing) {

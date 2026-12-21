@@ -25,11 +25,22 @@ import java.util.stream.Collectors;
  *
  * @param all   the level every changed module is released at ({@code --all minor})
  * @param named the modules asked for by name; one named wins over {@code all} for its module
+ * @param withUpstreams whether an upstream of a named module, not asked for, is released at a patch when it changed
+ *                      since its newest tag ({@code --with-upstreams}), so the named one builds at released pins
  */
-public record Requests(Optional<Level> all, List<Request> named) {
+public record Requests(Optional<Level> all, List<Request> named, boolean withUpstreams) {
 
     public Requests {
         named = List.copyOf(named);
+    }
+
+    public Requests(Optional<Level> all, List<Request> named) {
+        this(all, named, false);
+    }
+
+    /** These requests, each named module's changed upstreams released with it. */
+    public Requests andUpstreams() {
+        return new Requests(all, named, true);
     }
 
     /**
