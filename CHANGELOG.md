@@ -3,6 +3,16 @@
 All notable changes to this project are documented here, in the format of
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), with [semantic versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- **An edit made while a release runs stays out of it.** The release and snapshot commits took every tracked change
+  in the tree (`git add -u`), so a file somebody edited after the clean gate had passed was tagged and published,
+  though the build at its pins had read the committed one. Each commit now takes only the files the release itself
+  changed, and says which edits it leaves out. An edit in a file the release must write (a pom, a pin's file, the
+  changelog) stops the run before it writes; commit or stash it, then `sluice resume`.
+
 ## [0.9.0] — 2026-12-21
 
 ### Added

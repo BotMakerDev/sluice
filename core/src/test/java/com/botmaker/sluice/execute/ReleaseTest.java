@@ -22,6 +22,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -514,6 +515,73 @@ class ReleaseTest {
         assertFalse(FixtureUmbrella.git(umbrella.dir("b"), "ls-tree", "-r", "--name-only", "HEAD").lines()
                 .contains(".project"));
         assertEquals("?? .project", FixtureUmbrella.git(umbrella.dir("b"), "status", "--porcelain").out().strip());
+    }
+
+    /** A file somebody edits, or edits and stages, once the gates have passed is in no commit of the release. */
+    @Test
+    @Tag("slow")
+    void anEditMadeDuringTheRunStaysOutOfTheRelease() {
+        FixtureUmbrella umbrella = pinned(tmp);
+        Path edited = umbrella.dir("b").resolve("src/B.java");
+        Wiring wiring = editing("b", () -> {
+            write(edited, "class B { Missing half; }\n");
+            write(umbrella.dir("b").resolve("Staged.java"), "class Staged {}\n");
+            FixtureUmbrella.git(umbrella.dir("b"), "add", "Staged.java");
+        });
+        List<String> lines = lines();
+
+        assertEquals(Status.DONE, run(umbrella, EXECUTE, wiring, lines, "a", "b").status(),
+                String.join("\n", lines));
+
+        for (String ref : List.of("v0.1.1", "HEAD")) {
+            assertEquals("class B {}", show(umbrella, "b", ref, "src/B.java").strip());
+            assertFalse(FixtureUmbrella.git(umbrella.dir("b"), "ls-tree", "-r", "--name-only", ref).lines()
+                    .contains("Staged.java"), ref);
+        }
+        assertTrue(show(umbrella, "b", "v0.1.1", "pom.xml").contains("<version>0.1.1</version>"));
+        assertEquals("class B { Missing half; }\n", read(edited));
+        assertTrue(String.join("\n", lines).contains("b: leaves out"), String.join("\n", lines));
+    }
+
+    /** An edit in a file the release writes stops it before it writes, and a resume never takes that edit in. */
+    @Test
+    @Tag("slow")
+    void anEditOfThePomDuringTheRunStopsItUntilItIsCommitted() {
+        FixtureUmbrella umbrella = pinned(tmp);
+        Path pom = umbrella.dir("b").resolve("pom.xml");
+        String mine = read(pom).replace("</project>", "<!-- mine -->\n</project>");
+        List<String> lines = lines();
+
+        Outcome stopped = run(umbrella, EXECUTE, editing("b", () -> write(pom, mine)), lines, "a", "b");
+
+        assertEquals(Status.STOPPED, stopped.status(), String.join("\n", lines));
+        assertEquals(mine, read(pom), "the release wrote nothing over it");
+        assertFalse(tags(umbrella, "b").contains("v0.1.1"));
+        assertEquals(Status.REFUSED, resume(umbrella, served(), lines()).status(), "still uncommitted");
+        assertFalse(tags(umbrella, "b").contains("v0.1.1"));
+
+        FixtureUmbrella.git(umbrella.dir("b"), "checkout", "-q", "--", "pom.xml");
+        List<String> resumed = lines();
+        assertEquals(Status.DONE, resume(umbrella, served(), resumed).status(), String.join("\n", resumed));
+        assertTrue(tags(umbrella, "b").contains("v0.1.1"));
+    }
+
+    /** Runs {@code edit} just before {@code module}'s release commit, as somebody working in its tree would. */
+    private static Wiring editing(String module, Runnable edit) {
+        return wiring(served(), Assets.NONE, (built, pins, graph) -> {
+            if (built.name().equals(module)) {
+                edit.run();
+            }
+            return Optional.empty();
+        });
+    }
+
+    private static void write(Path file, String text) {
+        try {
+            Files.writeString(file, text);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
     }
 
     @Test

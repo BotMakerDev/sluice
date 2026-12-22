@@ -24,6 +24,7 @@ import com.botmaker.sluice.decide.Tags;
 import com.botmaker.sluice.execute.ReleaseState.Entry;
 import com.botmaker.sluice.gate.BuildsAtPinsGate;
 import com.botmaker.sluice.gate.CiGate;
+import com.botmaker.sluice.Changelog;
 import com.botmaker.sluice.gate.CleanGate;
 import com.botmaker.sluice.gate.GateVerdict;
 import com.botmaker.sluice.gate.Gates;
@@ -284,7 +285,7 @@ public final class Release {
         }
         // Only a module the stopped run never touched: one it stopped in may hold its own half step uncommitted.
         Set<String> untouched = state.modules().stream()
-                .filter(entry -> entry.stage() == Stage.DECIDED && entry.detail().isEmpty())
+                .filter(entry -> entry.stage() == Stage.DECIDED && !entry.halfDone())
                 .map(Entry::module).collect(Collectors.toSet());
         List<Module> stashed = graph.modules().stream().filter(m -> untouched.contains(m.name())).toList();
         try (Stash ignored = Stash.hold(stashed, new Runner(false, line -> events.accept(new Event.Line(line))))) {
@@ -325,7 +326,7 @@ public final class Release {
             decisions.add(decision);
             if (next.stage() == Stage.DECIDED) {
                 undecided.add(decision);
-                if (!next.detail().isEmpty()) {
+                if (next.halfDone()) {
                     touched.add(next.module());
                 }
             }
@@ -847,11 +848,12 @@ public final class Release {
             Version version = entries.get(at).version();
             Map<String, String> facts = Facts.of(umbrella, released, module, config.tagPattern(), runner.dryRun());
             Stage stage = entries.get(at).stage();
+            Optional<Stage> halfDone = entries.get(at).halfDone() ? Optional.of(stage) : Optional.empty();
             moved.add(module);
             if (stage == Stage.DECIDED) {
                 stopIfAsked();
                 buildAtPins(module);
-                releaseCommit(module, version, facts);
+                releaseCommit(module, version, facts, halfDone.equals(Optional.of(Stage.DECIDED)));
                 stage = reach(at, Stage.RELEASE_COMMITTED, "");
             }
             if (stage == Stage.RELEASE_COMMITTED) {
@@ -886,15 +888,17 @@ public final class Release {
             }
             if (stage == Stage.PUBLISHED) {
                 stopIfAsked();
-                snapshot(module, version, facts);
+                snapshot(module, version, facts, halfDone.equals(Optional.of(Stage.PUBLISHED)));
                 follow(module, version);
                 stage = reach(at, Stage.SNAPSHOT, "");
             }
             return stage;
         }
 
-        private void releaseCommit(Module module, Version version, Map<String, String> facts) {
-            Set<String> before = Git.untracked(module.dir().dir());
+        private void releaseCommit(Module module, Version version, Map<String, String> facts, boolean halfDone) {
+            Set<Path> written = pinFiles(module);
+            written.add(module.dir().dir().resolve(Changelog.FILE));
+            Others others = others(module, halfDone, written);
             List<Move> pins = new ArrayList<>();
             Map<Edge, Version> pinnedAt = new LinkedHashMap<>();
             for (Edge edge : graph.upstreams(module)) {
@@ -922,7 +926,13 @@ public final class Release {
                 ChangelogStamp.stamp(runner, module, version, LocalDate.now(wiring.clock()));
             }
             steps.run(StepPoint.BEFORE_RELEASE_COMMIT, module, facts, runner);
-            commit(module, "release: " + module + " " + version, before);
+            commit(module, "release: " + module + " " + version, others);
+        }
+
+        /** Every file that holds one of {@code module}'s pins. */
+        private Set<Path> pinFiles(Module module) {
+            return graph.upstreams(module).stream().flatMap(edge -> edge.pins().stream()).map(Pin::file)
+                    .collect(Collectors.toCollection(HashSet::new));
         }
 
         /** What a release commit pins {@code upstream} at: this run's version of it, else its newest tag. */
@@ -964,8 +974,8 @@ public final class Release {
             return Waits.await(targets.apply(module), module, version, config, runner, sleeper);
         }
 
-        private void snapshot(Module module, Version version, Map<String, String> facts) {
-            Set<String> before = Git.untracked(module.dir().dir());
+        private void snapshot(Module module, Version version, Map<String, String> facts, boolean halfDone) {
+            Others others = others(module, halfDone, pinFiles(module));
             Optional<Path> pom = pomOf(module);
             if (pom.isPresent()) {
                 List<Move> mains = new ArrayList<>();
@@ -979,7 +989,7 @@ public final class Release {
                 AfterRelease.set(runner, moves, config, module, pom.get(), version);
                 moveAll(moves, mains);
             }
-            commit(module, "back to snapshot: " + module + " " + version.nextSnapshot(), before);
+            commit(module, "back to snapshot: " + module + " " + version.nextSnapshot(), others);
             steps.run(StepPoint.AFTER_SNAPSHOT, module, facts, runner);
             must(runner.git(module.dir().dir(), "push", "-q", "origin", config.branch()), module + ": the push");
         }
@@ -1046,25 +1056,64 @@ public final class Release {
         }
 
         /**
-         * Commits what the release changed: every tracked file, and each file created while this commit's own work
-         * ran ({@code before} is what was untracked when it started). A file untracked before then (an editor's, a
-         * build's, another step's) is never added, and each one added is named, since the push publishes it.
+         * What a module's tree held that is not the release's when a commit's own work began.
+         *
+         * @param untracked the files git did not track: an editor's, a build's, another step's
+         * @param edited    the tracked files somebody changed since the run found the tree clean
          */
-        private void commit(Module module, String message, Set<String> before) {
+        private record Others(Set<String> untracked, Set<String> edited) {
+        }
+
+        /**
+         * What {@code module}'s tree holds of somebody else's, read before a commit's own work changes any file.
+         * An edit is left out of the commit, which so holds what was built at its pins; one in a file the commit
+         * must write itself ({@code written}, or any pom) cannot be told from the release's own, and is refused.
+         *
+         * @param halfDone the run stopped inside this very work before: what the tree holds is its own
+         */
+        private Others others(Module module, boolean halfDone, Set<Path> written) {
             Path dir = module.dir().dir();
-            must(runner.git(dir, "add", "-u"), module + ": staging");
-            List<String> created = Git.untracked(dir).stream().filter(f -> !before.contains(f)).toList();
+            Set<String> edited = halfDone || runner.dryRun() ? Set.of() : Git.edited(dir);
+            if (!edited.isEmpty()) {
+                Set<Path> own = written.stream().map(file -> file.toAbsolutePath().normalize())
+                        .collect(Collectors.toSet());
+                List<String> clash = edited.stream().filter(file -> Path.of(file).endsWith("pom.xml")
+                        || own.contains(dir.resolve(file).toAbsolutePath().normalize())).toList();
+                if (!clash.isEmpty()) {
+                    throw new Refusal(Entry.EDITED + module + " has uncommitted changes in " + String.join(", ", clash)
+                            + ", which the release writes too\n     Commit or stash them, then: sluice resume");
+                }
+                runner.say("    " + module + ": leaves out " + String.join(", ", edited)
+                        + ", edited since the run began");
+            }
+            return new Others(Git.untracked(dir), edited);
+        }
+
+        /**
+         * Commits what the release changed, and nothing of the {@code others}': each tracked file it edited, and
+         * each file its steps created, which is named, since the push publishes it.
+         */
+        private void commit(Module module, String message, Others others) {
+            Path dir = module.dir().dir();
+            List<String> created = Git.untracked(dir).stream().filter(f -> !others.untracked().contains(f)).toList();
             if (!created.isEmpty()) {
                 runner.say("    " + module + ": adds " + String.join(", ", created) + ", created by this commit's steps");
                 List<String> add = new ArrayList<>(List.of("add", "--"));
                 add.addAll(created);
                 must(runner.git(dir, add.toArray(String[]::new)), module + ": staging");
             }
-            if (!runner.dryRun() && !Git.staged(dir)) {
-                runner.say("    " + module + ": nothing to commit");
-                return;
+            List<String> args = new ArrayList<>(List.of("commit", "-q", "-m", message));
+            if (!runner.dryRun()) {
+                List<String> files = Git.edited(dir).stream().filter(f -> !others.edited().contains(f)).toList();
+                if (files.isEmpty()) {
+                    runner.say("    " + module + ": nothing to commit");
+                    return;
+                }
+                // By path: what somebody staged meanwhile stays staged, and out.
+                args.add("--");
+                args.addAll(files);
             }
-            must(runner.git(dir, "commit", "-q", "-m", message), module + ": the commit");
+            must(runner.git(dir, args.toArray(String[]::new)), module + ": the commit");
         }
 
         private Optional<Path> pomOf(Module module) {

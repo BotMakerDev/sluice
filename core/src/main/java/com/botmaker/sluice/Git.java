@@ -67,8 +67,17 @@ public final class Git {
         return files.ok() ? new LinkedHashSet<>(files.lines()) : Set.of();
     }
 
-    /** Whether the index holds anything a commit would record. */
-    public static boolean staged(Path dir) {
-        return !run(dir, "diff", "--cached", "--quiet").ok();
+    /**
+     * The tracked files under {@code dir} that differ from {@code HEAD}, staged or not, named as {@link #untracked}
+     * names them. A {@code diff} that fails throws: no answer must not read as no change.
+     */
+    public static Set<String> edited(Path dir) {
+        Proc.Result files = run(dir, "-c", "core.quotePath=false", "diff", "--name-only", "--no-renames",
+                "--relative", "HEAD");
+        if (!files.ok()) {
+            throw new Refusal(dir.getFileName() + ": git diff failed, its edits are unknown\n     "
+                    + files.out().strip());
+        }
+        return new LinkedHashSet<>(files.lines());
     }
 }

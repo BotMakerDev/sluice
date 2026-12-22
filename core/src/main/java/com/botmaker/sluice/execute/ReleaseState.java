@@ -42,6 +42,17 @@ public record ReleaseState(Status status, List<Entry> modules) {
             this(module, version, stage, detail, 0);
         }
 
+        /** How the detail of a stop begins when somebody's edit caused it, before the run changed any file. */
+        static final String EDITED = "edited during the run: ";
+
+        /**
+         * Whether the run stopped inside this module's step, so its tree may hold that step half done, uncommitted.
+         * An edit of somebody else's found before the step began ({@link #EDITED}) is not the run's own work.
+         */
+        boolean halfDone() {
+            return !detail.isEmpty() && !detail.startsWith(EDITED);
+        }
+
         Entry at(Stage next, String why) {
             return new Entry(module, version, next, why, steps);
         }
