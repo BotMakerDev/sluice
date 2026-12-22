@@ -69,11 +69,12 @@ public final class Git {
 
     /**
      * The tracked files under {@code dir} that differ from {@code HEAD}, staged or not, named as {@link #untracked}
-     * names them. A {@code diff} that fails throws: no answer must not read as no change.
+     * names them. A {@code diff} that fails throws: no answer must not read as no change. {@code core.safecrlf} is
+     * off, or git's warning of a line ending it will convert, usual on Windows, would read as a file's name.
      */
     public static Set<String> edited(Path dir) {
-        Proc.Result files = run(dir, "-c", "core.quotePath=false", "diff", "--name-only", "--no-renames",
-                "--relative", "HEAD");
+        Proc.Result files = run(dir, "-c", "core.quotePath=false", "-c", "core.safecrlf=false", "diff",
+                "--name-only", "--no-renames", "--relative", "HEAD");
         if (!files.ok()) {
             throw new Refusal(dir.getFileName() + ": git diff failed, its edits are unknown\n     "
                     + files.out().strip());
