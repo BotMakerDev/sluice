@@ -89,9 +89,20 @@ public final class PinMoves {
         }
     }
 
-    /** The pom's own version, by {@code versions:set}, which moves each module of a multi-module pom with it. */
+    /**
+     * The pom's own version, by {@code versions:set}, which moves each module of a multi-module pom with it.
+     *
+     * <p>The goal looks for an aggregator above the pom, finds the umbrella's, and moves the {@code <parent>} of every
+     * module there that names this pom: another repository's file, whose pin is moved by its own commits. So a pom
+     * with no modules of its own is moved with {@code processParent} off. One with modules needs it on, since they
+     * name it.
+     */
     public void version(Path pom, String version) {
-        mvn(pom, "set", "-DnewVersion=" + version, "-DgenerateBackupPoms=false");
+        List<String> args = new ArrayList<>(List.of("-DnewVersion=" + version, "-DgenerateBackupPoms=false"));
+        if (PomReader.modules(pom).isEmpty()) {
+            args.add("-DprocessParent=false");
+        }
+        mvn(pom, "set", args.toArray(String[]::new));
         if (!runner.dryRun()) {
             Optional<String> now = PomReader.read(pom).version().map(String::strip);
             if (!now.equals(Optional.of(version))) {

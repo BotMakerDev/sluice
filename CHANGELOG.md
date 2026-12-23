@@ -3,6 +3,14 @@
 All notable changes to this project are documented here, in the format of
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), with [semantic versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- **Releasing a parent pom no longer stops the run.** `versions:set` on a module other repositories name as their
+  `<parent>` rewrote that line in their poms too; since 0.9.1 the run took it for somebody's edit and stopped at the
+  first of them ("edited during the run"). The goal now changes only the released module's own files.
+
 ## [0.9.1] — 2026-12-22
 
 ### Fixed

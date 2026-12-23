@@ -5,6 +5,7 @@ package com.botmaker.sluice;
 
 import com.botmaker.sluice.model.Coordinate;
 import com.botmaker.sluice.model.Pin;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -46,6 +47,52 @@ class PinMovesTest {
                 said.get(2));
         assertTrue(said.get(3).contains("$ replace") && said.get(3).contains("<parent>"), said.get(3));
         assertTrue(said.get(4).contains("$ replace group 1"), said.get(4));
+    }
+
+    /**
+     * Maven's goal reads the umbrella's pom above the module's, and would move the {@code <parent>} of every other
+     * repository that names it: an edit the release then takes for somebody's, and stops at.
+     */
+    @Test
+    @Tag("slow")
+    void aParentPomsVersionLeavesTheReposThatNameItAlone() throws IOException {
+        Files.writeString(tmp.resolve("pom.xml"), project("<groupId>g</groupId><artifactId>umbrella</artifactId>"
+                + "<version>1</version><packaging>pom</packaging>"
+                + "<modules><module>parent</module><module>child</module></modules>"));
+        Path parent = Files.createDirectories(tmp.resolve("parent")).resolve("pom.xml");
+        Files.writeString(parent, project("<groupId>g</groupId><artifactId>parent</artifactId>"
+                + "<version>0.1.0-SNAPSHOT</version><packaging>pom</packaging>"));
+        Path child = Files.createDirectories(tmp.resolve("child")).resolve("pom.xml");
+        String before = project("<parent><groupId>g</groupId><artifactId>parent</artifactId>"
+                + "<version>0.1.0-SNAPSHOT</version><relativePath>../parent/pom.xml</relativePath></parent>"
+                + "<artifactId>child</artifactId><version>5</version>");
+        Files.writeString(child, before);
+
+        new PinMoves(new Runner(false, line -> { }), List.of()).version(parent, "0.1.0");
+
+        assertTrue(Files.readString(parent).contains("<version>0.1.0</version>"), Files.readString(parent));
+        assertEquals(before, Files.readString(child));
+    }
+
+    /** A repository's own modules name its pom as their parent, and move with it. */
+    @Test
+    @Tag("slow")
+    void aMultiModulePomsVersionMovesItsModules() throws IOException {
+        Path pom = tmp.resolve("pom.xml");
+        Files.writeString(pom, project("<groupId>g</groupId><artifactId>repo</artifactId>"
+                + "<version>0.1.0-SNAPSHOT</version><packaging>pom</packaging><modules><module>lib</module></modules>"));
+        Path lib = Files.createDirectories(tmp.resolve("lib")).resolve("pom.xml");
+        Files.writeString(lib, project("<parent><groupId>g</groupId><artifactId>repo</artifactId>"
+                + "<version>0.1.0-SNAPSHOT</version></parent><artifactId>lib</artifactId>"));
+
+        new PinMoves(new Runner(false, line -> { }), List.of()).version(pom, "0.1.0");
+
+        assertTrue(Files.readString(lib).contains("<version>0.1.0</version></parent>"), Files.readString(lib));
+    }
+
+    private static String project(String body) {
+        return "<project xmlns=\"http://maven.apache.org/POM/4.0.0\"><modelVersion>4.0.0</modelVersion>" + body
+                + "</project>\n";
     }
 
     @Test
