@@ -56,18 +56,25 @@ jobs:
       # On Linux, so the window's jar carries JavaFX's Linux natives.
       - name: Build the jars
         run: mvn -B package -DskipTests
+      # Used only when its sum is the one here: change the version and the sum together.
+      - name: Fetch nfpm
+        shell: bash
+        env:
+          NFPM_VERSION: '2.43.0'
+          NFPM_SHA256: a80d5f724ed70b192ffa8a2bde469c013cef559c8afa3441eb51dd9a918beb6b
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/nfpm.tar.gz" \
+            "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/nfpm_${NFPM_VERSION}_Linux_x86_64.tar.gz"
+          echo "$NFPM_SHA256  $RUNNER_TEMP/nfpm.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/nfpm.tar.gz" -C "$RUNNER_TEMP" nfpm
       # The rpms are signed, for dnf's gpgcheck (packaging/nfpm*.yaml); GPG_PRIVATE_KEY is base64 of the armored
       # private key, what nfpm's key_file reads once decoded. Without the secret the job fails.
       - name: Build the packages
         shell: bash
         env:
-          NFPM_VERSION: '2.43.0'
           GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
           NFPM_RPM_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
         run: |
-          curl -fsSL -o "$RUNNER_TEMP/nfpm.tar.gz" \
-            "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/nfpm_${NFPM_VERSION}_Linux_x86_64.tar.gz"
-          tar -xzf "$RUNNER_TEMP/nfpm.tar.gz" -C "$RUNNER_TEMP" nfpm
           export NFPM="$RUNNER_TEMP/nfpm"
           export NFPM_RPM_KEY_FILE=""
           if [ -n "$GPG_PRIVATE_KEY" ]; then

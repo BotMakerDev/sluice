@@ -7,6 +7,7 @@ All notable changes to this project are documented here, in the format of
 
 ### Changed
 
+- The rpm and the deb are built with a fixed version of `nfpm`, checked against its sum.
 - **One set of words for how far a module's release has gone**, in the terminal and in the window: `waiting`,
   `committing`, `committed`, `tagged`, `pushed`, `published`, `committing its next snapshot`, `done`, `failed`.
   The command said `release committed` and `snapshot` before. The state file keeps its own names.
