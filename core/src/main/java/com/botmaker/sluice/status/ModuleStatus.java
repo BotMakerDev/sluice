@@ -96,10 +96,15 @@ public final class ModuleStatus {
                     : red.size() + " workflows failed on " + branch + also, red);
         }
         String at = read.newestFinished().values().iterator().next().commit();
-        if (!read.built(Git.line(module.dir().dir(), "rev-parse", "HEAD"))) {
+        Optional<String> head = Git.line(module.dir().dir(), "rev-parse", "HEAD");
+        if (!read.built(head)) {
             // As the gate reads it: a green run of an older commit says nothing of HEAD.
             return new Ci(CiState.UNKNOWN, read.running(), "green at " + at + " on " + branch + also
                     + ", but no finished run built its HEAD", List.of());
+        }
+        Optional<String> unanswered = read.unansweredOn(head);
+        if (unanswered.isPresent()) {
+            return new Ci(CiState.UNKNOWN, read.running(), unanswered.get() + " on its HEAD", List.of());
         }
         return new Ci(CiState.GREEN, read.running(), "green at " + at + " on " + branch + also, List.of());
     }

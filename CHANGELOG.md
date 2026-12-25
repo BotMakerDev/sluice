@@ -33,6 +33,12 @@ All notable changes to this project are documented here, in the format of
 - **A version released in place of one that failed to publish has its notes.** The release commit of the resume moves
   the failed version's section of `CHANGELOG.md` to the new version, unless `[Unreleased]` holds notes written since,
   which are then the new version's. The `changelog` gate runs for that module on a resume too.
+- **The `ci` gate answers `OK` only when each workflow has answered for the commit.** A module with one green workflow
+  and another whose run on the same commit is still going or was cancelled is `SKIPPED`, and `sluice status` and the
+  window call its CI unknown. A workflow with no run on that commit still asks for nothing. When a release
+  reruns a red run, that release is refused unless the rerun passes, also when the wait runs out or the rerun is
+  cancelled.
+- **On Windows, `sluice update` opens the MSI's installer from a temporary folder whose path has a space.**
 - A state file written by an older sluice that stopped inside a release commit reads as not started: commit, stash or
   undo that module's changes before `sluice resume`. One stopped between its release commit and its tag names no
   commit: tag it by hand, then `sluice resume`.

@@ -37,7 +37,8 @@ import java.util.stream.Stream;
  *
  * <p>Only a finished run refuses; one still going, or cancelled, leaves the finished one before it to answer. No
  * token, a remote that is not on GitHub, GitHub not answering, no finished run and green runs that are all of
- * an older commit than the module's {@code HEAD} are all skipped.
+ * an older commit than the module's {@code HEAD} are all skipped. So are green runs beside a workflow whose own run
+ * on {@code HEAD} is still going or was cancelled; a workflow with no run on it (a {@code paths} filter) is not asked.
  *
  * <p><b>A run does not leave CI unchecked when it can wait for it</b>: a module ahead of its origin is pushed
  * first (the release would push it anyway, untested). A module whose CI on {@code HEAD} is still running is
@@ -261,7 +262,8 @@ public final class CiGate implements Gate {
 
     /**
      * Reruns {@code red}'s failed jobs and waits for them, up to {@code ci-wait}, then answers again from the
-     * branch's runs; a preview says it would. {@code refused} stands when GitHub does not take a rerun.
+     * branch's runs; a preview says it would. {@code refused} stands when GitHub does not take a rerun, and while a
+     * rerun has neither passed nor failed.
      */
     private GateVerdict rerun(GateContext ctx, Module module, Repo repo, String branch, List<Run> red,
                               String cause, GateVerdict refused, Map<Module, Optional<List<Run>>> asked,
@@ -293,6 +295,13 @@ public final class CiGate implements Gate {
         }
         if (runs.isEmpty()) {
             return refused;
+        }
+        // An older green run does not answer for a red one whose rerun has not.
+        Optional<Run> open = BranchRuns.of(runs.get(), module.dir().dir()).unanswered().stream()
+                .filter(run -> red.stream().anyMatch(r -> r.url().equals(run.url()))).findFirst();
+        if (open.isPresent()) {
+            return new GateVerdict(refused.gate(), refused.status(), refused.line(), refused.refusal()
+                    + "\n     The rerun of " + open.get().workflow() + " " + open.get().unansweredBecause() + ".");
         }
         asked.put(module, runs);
         return verdict(ctx, module, branch, runs.get(), runsOf);
@@ -351,10 +360,15 @@ public final class CiGate implements Gate {
             return skipped(module + ": no finished CI run on " + branch + also + ", CI was not checked");
         }
         List<Run> red = read.red();
-        if (red.isEmpty() && !read.built(Git.line(module.dir().dir(), "rev-parse", "HEAD"))) {
+        if (red.isEmpty() && !read.built(head(module))) {
             return skipped(module + ": CI on " + branch + " is green at "
                     + newestFinished.values().iterator().next().commit() + also
                     + ", but no finished run built its HEAD: CI was not checked");
+        }
+        Optional<String> unanswered = read.unansweredOn(head(module));
+        if (red.isEmpty() && unanswered.isPresent()) {
+            return skipped(module + ": " + unanswered.get() + " on its HEAD, " + shortHead(module)
+                    + ": CI was not checked");
         }
         if (red.isEmpty()) {
             return ok(module + ": CI on " + branch + " is green at "

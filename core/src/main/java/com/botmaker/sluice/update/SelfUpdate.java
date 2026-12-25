@@ -184,8 +184,7 @@ public final class SelfUpdate {
             }
             case Install.Msi(Path dir) -> {
                 Path msi = fetched(latest, MSI);
-                host.afterExit(waitFor(dir) + "Start-Process msiexec -Wait -ArgumentList '/i', " + quoted(msi)
-                        + "; " + removeFolder(msi), false);
+                host.afterExit(waitFor(dir) + msiScript(msi) + "; " + removeFolder(msi), false);
                 yield new Outcome.Later(tag, "the MSI's installer opens once every sluice of " + dir
                         + " has ended");
             }
@@ -337,6 +336,14 @@ public final class SelfUpdate {
 
     private static String moveScript(Path jar) {
         return "Move-Item -Force -LiteralPath " + quoted(pending(jar)) + " -Destination " + quoted(jar);
+    }
+
+    /**
+     * Runs the MSI's installer and waits for it. {@code Start-Process} joins its arguments with spaces and quotes
+     * none, so the path carries double quotes of its own.
+     */
+    static String msiScript(Path msi) {
+        return "Start-Process msiexec -Wait -ArgumentList '/i', " + quoted("\"" + msi.toAbsolutePath() + "\"");
     }
 
     /** Unpacks the zip into a folder of its own, then copies its {@code sluice/} over the image. */

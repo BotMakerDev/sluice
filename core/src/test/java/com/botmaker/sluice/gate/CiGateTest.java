@@ -104,6 +104,82 @@ class CiGateTest {
         assertEquals(Status.REFUSED, verdict(Optional.of(List.of(pages, FAILED))).status());
     }
 
+    /** A run of a second workflow, {@code reuse}, on the commit {@code a} is on. */
+    private Run reuseAtHead(String status, String conclusion) {
+        return new Run("reuse", status, conclusion, "https://github.com/owner/a/actions/runs/99", passedAtHead().sha());
+    }
+
+    @Test
+    void aWorkflowStillGoingOnHeadIsNotAnsweredByAnother() {
+        Run older = new Run("reuse", "completed", "success", "https://example.invalid/12", "aaaaaaaaaa");
+
+        GateVerdict verdict = verdict(Optional.of(List.of(reuseAtHead("in_progress", ""), passedAtHead(), older)));
+
+        assertEquals(Status.SKIPPED, verdict.status(), verdict.line());
+        assertTrue(verdict.line().contains("reuse is still going on its HEAD"), verdict.line());
+    }
+
+    @Test
+    void aWorkflowCancelledOnHeadIsNotAnsweredByAnother() {
+        Run cancelled = reuseAtHead("completed", "cancelled");
+
+        GateVerdict verdict = verdict(Optional.of(List.of(cancelled, passedAtHead())));
+
+        assertEquals(Status.SKIPPED, verdict.status(), verdict.line());
+        assertTrue(verdict.line().contains("reuse was cancelled on its HEAD"), verdict.line());
+        assertEquals(Status.OK, verdict(Optional.of(List.of(cancelled, reuseAtHead("completed", "success"),
+                passedAtHead()))).status(), "a finished run of the same workflow on the same commit answers");
+    }
+
+    @Test
+    void aWorkflowWithNoRunOnHeadLeavesTheOthersToAnswer() {
+        Run elsewhere = new Run("reuse", "completed", "cancelled", "https://example.invalid/13", "aaaaaaaaaa");
+
+        assertEquals(Status.OK, verdict(Optional.of(List.of(passedAtHead(), elsewhere))).status());
+    }
+
+    /** What the gate answers when the rerun of {@code reuse}, red on {@code HEAD}, stays as {@code after} says. */
+    private GateVerdict rerunEndingAs(Run... after) {
+        Run older = new Run("reuse", "completed", "success", "https://example.invalid/12", "aaaaaaaaaa");
+        List<Run> ended = new ArrayList<>(List.of(after));
+        ended.addAll(List.of(passedAtHead(), older));
+        List<List<Run>> answers = new ArrayList<>(List.of(
+                List.of(reuseAtHead("completed", "failure"), passedAtHead(), older), ended));
+        GitHub github = new GitHub() {
+            @Override
+            public Optional<List<Run>> runs(Repo repo, String branch) {
+                return Optional.of(answers.size() > 1 ? answers.removeFirst() : answers.getFirst());
+            }
+
+            @Override
+            public Optional<String> rerunFailed(Repo repo, Run run) {
+                return Optional.empty();
+            }
+
+            @Override
+            public Optional<String> failedLog(Repo repo, Run run) {
+                return Optional.of("status code: 429");
+            }
+        };
+        return only(new CiGate(Optional.of(github), module -> Optional.of(new Repo("owner", module.name())),
+                Optional.of(d -> true)).check(executing(GateFixture.context(umbrella, Config.defaults(), false, "a"))));
+    }
+
+    @Test
+    void aRedRunStandsUntilItsRerunAnswers() {
+        Run newer = new Run("reuse", "completed", "success", "https://example.invalid/14", passedAtHead().sha());
+        GateVerdict going = rerunEndingAs(reuseAtHead("in_progress", ""));
+        GateVerdict cancelled = rerunEndingAs(reuseAtHead("completed", "cancelled"));
+
+        assertEquals(Status.REFUSED, going.status(), going.line());
+        assertTrue(going.refusal().contains("The rerun of reuse is still going"), going.refusal());
+        assertEquals(Status.REFUSED, cancelled.status(), cancelled.line());
+        assertTrue(cancelled.refusal().contains("The rerun of reuse was cancelled"), cancelled.refusal());
+        assertEquals(Status.OK, rerunEndingAs(reuseAtHead("completed", "success")).status());
+        assertEquals(Status.OK, rerunEndingAs(newer, reuseAtHead("completed", "cancelled")).status(),
+                "a newer run of the workflow answers in its place");
+    }
+
     @Test
     void aRemovedWorkflowsFailureIsIgnored() {
         Run gone = new Run("build", "completed", "failure", "https://example.invalid/7", "ffffffffff",

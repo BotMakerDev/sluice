@@ -8,6 +8,7 @@ import com.botmaker.sluice.Proc;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -83,6 +84,16 @@ public interface GitHub {
             return List.of("cancelled", "stale").contains(conclusion);
         }
 
+        /** Whether it passed or failed: neither still going nor cancelled. */
+        public boolean answered() {
+            return finished() && !cancelled();
+        }
+
+        /** Why it is not {@link #answered}, as said after its workflow's name. */
+        public String unansweredBecause() {
+            return finished() ? "was cancelled" : "is still going";
+        }
+
         /** Whether a finished run did not fail. */
         public boolean green() {
             return List.of("success", "skipped", "neutral").contains(conclusion);
@@ -105,29 +116,48 @@ public interface GitHub {
      *
      * @param newestFinished each workflow's newest finished run that answers for it: neither cancelled nor of a
      *                       workflow file the checkout no longer has; by workflow, the newest first
-     * @param running        whether a run newer than its workflow's newest finished one is still going
+     * @param unanswered     the runs newer than their workflow's newest finished one that say nothing yet, still
+     *                       going, or never will, cancelled; the newest first
      */
-    record BranchRuns(Map<String, Run> newestFinished, boolean running) {
+    record BranchRuns(Map<String, Run> newestFinished, List<Run> unanswered) {
 
         public BranchRuns {
             newestFinished = Collections.unmodifiableMap(new LinkedHashMap<>(newestFinished));
+            unanswered = List.copyOf(unanswered);
         }
 
         /** {@code runs}, newest first, read for {@code checkout}. */
         public static BranchRuns of(List<Run> runs, Path checkout) {
             Map<String, Run> newest = new LinkedHashMap<>();
-            boolean running = false;
+            List<Run> unanswered = new ArrayList<>();
             for (Run run : runs) {
-                if (run.finished() && run.cancelled() || run.removedFrom(checkout)) {
+                if (run.removedFrom(checkout) || newest.containsKey(run.workflow())) {
                     continue;
                 }
-                if (run.finished()) {
-                    newest.putIfAbsent(run.workflow(), run);
-                } else if (!newest.containsKey(run.workflow())) {
-                    running = true;
+                if (run.answered()) {
+                    newest.put(run.workflow(), run);
+                } else {
+                    unanswered.add(run);
                 }
             }
-            return new BranchRuns(newest, running);
+            return new BranchRuns(newest, unanswered);
+        }
+
+        /** Whether a run newer than its workflow's newest finished one is still going. */
+        public boolean running() {
+            return unanswered.stream().anyMatch(run -> !run.finished());
+        }
+
+        /**
+         * Why the green runs do not answer for {@code sha}: a workflow's run on it is still going, or was cancelled
+         * with no finished run of that workflow on it. Empty when they do, as for a workflow with no run on it.
+         */
+        public Optional<String> unansweredOn(Optional<String> sha) {
+            return unanswered.stream()
+                    .filter(run -> sha.equals(Optional.of(run.sha())))
+                    .filter(run -> !run.finished() || !Optional.ofNullable(newestFinished.get(run.workflow()))
+                            .map(Run::sha).equals(sha))
+                    .findFirst().map(run -> run.workflow() + " " + run.unansweredBecause());
         }
 
         /** The newest finished runs that failed. */

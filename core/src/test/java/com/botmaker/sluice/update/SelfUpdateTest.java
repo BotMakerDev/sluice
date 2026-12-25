@@ -300,9 +300,18 @@ class SelfUpdateTest {
         assertInstanceOf(SelfUpdate.Outcome.Later.class, outcome);
         String script = host.afterExit.getFirst();
         assertTrue(script.startsWith(SelfUpdate.waitFor(image)), script);
-        assertTrue(script.contains("Start-Process msiexec -Wait -ArgumentList '/i', '")
-                && script.contains("sluice.msi'"), script);
+        assertTrue(script.contains("Start-Process msiexec -Wait -ArgumentList '/i', '\"")
+                && script.contains("sluice.msi\"'"), script);
         assertTrue(host.ran.isEmpty(), "nothing runs while this sluice holds the image");
+    }
+
+    /** {@code Start-Process} joins its arguments with spaces and quotes none of them. */
+    @Test
+    void theMsisPathReachesItsInstallerWholeFromAFolderWithASpace() {
+        Path msi = tmp.resolve("Jo's temp/sluice.msi").toAbsolutePath();
+
+        assertEquals("Start-Process msiexec -Wait -ArgumentList '/i', '\"" + msi.toString().replace("'", "''")
+                + "\"'", SelfUpdate.msiScript(msi));
     }
 
     @Test

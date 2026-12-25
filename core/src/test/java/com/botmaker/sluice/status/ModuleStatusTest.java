@@ -108,6 +108,11 @@ class ModuleStatusTest {
         Ci green = ci(a, Optional.of(List.of(new Run("ci", "completed", "success", "https://example.invalid/1", head))));
         assertEquals(CiState.GREEN, green.state(), green.line());
 
+        Ci another = ci(a, Optional.of(List.of(new Run("reuse", "completed", "cancelled", "u", head),
+                new Run("ci", "completed", "success", "https://example.invalid/1", head))));
+        assertEquals(CiState.UNKNOWN, another.state(), another.line());
+        assertTrue(another.line().contains("reuse was cancelled on its HEAD"), another.line());
+
         Ci older = ci(a, Optional.of(List.of(
                 new Run("ci", "completed", "success", "https://example.invalid/1", "aaaaaaaaaa"))));
         assertEquals(CiState.UNKNOWN, older.state());
