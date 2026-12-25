@@ -8,13 +8,15 @@
 #
 #   packaging/linux/check-packages.sh [--no-build]      from the repository's root, on x86_64 Linux
 #
-# Needs podman (or docker), gpg, python3, curl, and JDK 25 with mvn on the PATH; nfpm is fetched when absent.
+# Needs podman (or docker), gpg, python3, curl, and JDK 25 with mvn on the PATH; nfpm is fetched.
 # --no-build reuses target/*.rpm and target/*.deb from an earlier run, signed by its key (target/check/signing.asc).
 # Writes target/check/site and target/check/<distro>.png; prints PASS or the step that failed.
 set -euo pipefail
 
 PORT="${CHECK_PORT:-8765}"
-NFPM_VERSION="${NFPM_VERSION:-2.43.0}"
+# The version and the sum .github/workflows/ci.yml fetches: change them together, there and here.
+NFPM_VERSION=2.43.0
+NFPM_SHA256=a80d5f724ed70b192ffa8a2bde469c013cef559c8afa3441eb51dd9a918beb6b
 DISTROS=(fedora:latest debian:stable)
 WORK=target/check
 ENGINE="$(command -v podman || command -v docker || true)"
@@ -33,12 +35,11 @@ if [ "$build" = 1 ]; then
   gpg --batch --quiet --passphrase '' --quick-gen-key 'sluice check <check@localhost>' rsa3072 sign never
   gpg --batch --armor --export-secret-keys > "$WORK/signing.asc"
 
-  NFPM="$(command -v nfpm || true)"
-  if [ -z "$NFPM" ]; then
-    curl -fsSL "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/nfpm_${NFPM_VERSION}_Linux_x86_64.tar.gz" \
-      | tar -xz -C "$WORK" nfpm
-    NFPM="$PWD/$WORK/nfpm"
-  fi
+  curl -fsSL -o "$WORK/nfpm.tar.gz" \
+    "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/nfpm_${NFPM_VERSION}_Linux_x86_64.tar.gz"
+  echo "$NFPM_SHA256  $WORK/nfpm.tar.gz" | sha256sum -c -
+  tar -xzf "$WORK/nfpm.tar.gz" -C "$WORK" nfpm
+  NFPM="$PWD/$WORK/nfpm"
   version="$(mvn -q help:evaluate -Dexpression=project.version -DforceStdout | sed 's/-SNAPSHOT$//')"
   # clean: a jar of an earlier version left in target/ would be a second one to choose from.
   mvn -B -q clean package -DskipTests
