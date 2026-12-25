@@ -76,6 +76,8 @@ class ResumeTest {
                 entries.stream().map(ReleaseState.Entry::stage).toList());
         assertEquals("its build failed", entries.get(1).detail());
         assertFalse(tags(umbrella, "c").contains("v0.2.1"));
+        assertEquals(List.of("b 0.1.2", "c 0.2.1"), Release.newest(umbrella.root()).orElseThrow().state().left()
+                .stream().map(entry -> entry.module() + " " + entry.resumed().version()).toList());
 
         target.failing.clear();
         List<String> resumed = lines();

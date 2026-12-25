@@ -3,6 +3,7 @@
 
 package com.botmaker.sluice.execute;
 
+import com.botmaker.sluice.Level;
 import com.botmaker.sluice.Version;
 
 import java.util.Collections;
@@ -55,9 +56,13 @@ public record ReleaseState(Status status, List<Entry> modules) {
             this(module, version, stage, detail, 0, Optional.empty(), Set.of(), Optional.empty());
         }
 
-        /** This module to be released again as {@code next}, its own version having failed. */
-        Entry replacedBy(Version next) {
-            return new Entry(module, next, Stage.DECIDED, "", 0, Optional.empty(), Set.of(), Optional.of(version));
+        /**
+         * This module as a resume goes on with it: released again at its next patch when its target failed to build
+         * its version, since a tag is final, and as it is otherwise.
+         */
+        public Entry resumed() {
+            return stage == Stage.FAILED ? new Entry(module, version.bump(Level.PATCH), Stage.DECIDED, "", 0,
+                    Optional.empty(), Set.of(), Optional.of(version)) : this;
         }
 
         /** Whether the run stopped inside one of this module's commits, so its tree may hold that work uncommitted. */
@@ -85,6 +90,11 @@ public record ReleaseState(Status status, List<Entry> modules) {
         Entry holding(Set<String> changed) {
             return new Entry(module, version, stage, detail, steps, commit, changed, replaces);
         }
+    }
+
+    /** Each module a resume goes on with, where the run left it; {@link Entry#resumed} is what it then cuts. */
+    public List<Entry> left() {
+        return modules.stream().filter(entry -> entry.stage() != Stage.SNAPSHOT).toList();
     }
 
     public Optional<Entry> entry(String module) {

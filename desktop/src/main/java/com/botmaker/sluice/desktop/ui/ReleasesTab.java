@@ -3,6 +3,8 @@
 
 package com.botmaker.sluice.desktop.ui;
 
+import com.botmaker.sluice.Refusal;
+import com.botmaker.sluice.config.ConfigLoader;
 import com.botmaker.sluice.desktop.model.Io;
 import com.botmaker.sluice.desktop.model.Links;
 import com.botmaker.sluice.desktop.model.ReleaseProgress;
@@ -29,6 +31,7 @@ import javafx.scene.shape.Circle;
 
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Optional;
 import java.util.function.Consumer;
@@ -39,7 +42,14 @@ import java.util.function.Consumer;
  */
 public final class ReleasesTab extends BorderPane {
 
-    private final Umbrella umbrella;
+    /** What a reload read; {@code problem} says why there is no tag pattern. */
+    private record Reread(Optional<String> tagPattern, String problem, List<LoggedRelease> runs) {
+    }
+
+    private final Path root;
+    private String tagPattern;
+    /** Which reload is the newest: an earlier one's answer is ignored. */
+    private long reloads;
     private final ListView<LoggedRelease> list = new ListView<>();
     private final ReleaseBoard board;
     private final TextArea log = new TextArea();
@@ -49,7 +59,8 @@ public final class ReleasesTab extends BorderPane {
 
     /** {@code resume} goes on with the newest run that did not finish, through the Release tab. */
     public ReleasesTab(Umbrella umbrella, Consumer<String> open, Runnable resume) {
-        this.umbrella = umbrella;
+        this.root = umbrella.root();
+        this.tagPattern = umbrella.config().tagPattern();
         this.board = new ReleaseBoard(open);
         Io.async(() -> Links.of(umbrella.modules()))
                 .thenAccept(links -> Platform.runLater(() -> board.setLinks(links)));
@@ -105,23 +116,39 @@ public final class ReleasesTab extends BorderPane {
         reload();
     }
 
-    /** Reads {@code releases/} again, keeping the selection by name. */
+    /** Reads {@code releases/} again, and the config for its tag pattern, keeping the selection by name. */
     public void reload() {
         String selected = Optional.ofNullable(list.getSelectionModel().getSelectedItem()).map(LoggedRelease::name)
                 .orElse(null);
         reload.setDisable(true);
-        Io.async(() -> ReleaseLogs.list(umbrella.root())).whenComplete((runs, error) -> Platform.runLater(() -> {
+        long current = ++reloads;
+        Io.async(this::reread).whenComplete((reread, error) -> Platform.runLater(() -> {
+            if (current != reloads) {
+                return;
+            }
             reload.setDisable(false);
             if (error != null) {
                 status.setText(Io.message(error));
                 return;
             }
-            status.setText(runs.size() + " release" + (runs.size() == 1 ? "" : "s"));
+            reread.tagPattern().ifPresent(pattern -> tagPattern = pattern);
+            List<LoggedRelease> runs = reread.runs();
+            status.setText(runs.size() + " release" + (runs.size() == 1 ? "" : "s") + reread.problem());
             list.getItems().setAll(runs);
             runs.stream().filter(run -> run.name().equals(selected)).findFirst()
                     .or(() -> runs.stream().findFirst())
                     .ifPresent(run -> list.getSelectionModel().select(run));
         }));
+    }
+
+    /** The past runs are listed whatever the config's state: one that does not read is said beside their count. */
+    private Reread reread() {
+        List<LoggedRelease> runs = ReleaseLogs.list(root);
+        try {
+            return new Reread(Optional.of(ConfigLoader.load(root).tagPattern()), "", runs);
+        } catch (Refusal e) {
+            return new Reread(Optional.empty(), "; " + e.getMessage(), runs);
+        }
     }
 
     List<LoggedRelease> runs() {
@@ -148,7 +175,7 @@ public final class ReleasesTab extends BorderPane {
     }
 
     private ReleaseProgress progress(LoggedRelease release) {
-        return ReleaseProgress.past(release, umbrella.config().tagPattern());
+        return ReleaseProgress.past(release, tagPattern);
     }
 
     private void show(LoggedRelease release) {

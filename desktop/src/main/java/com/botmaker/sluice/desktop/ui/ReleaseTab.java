@@ -94,6 +94,7 @@ public final class ReleaseTab extends BorderPane {
     private final Button execute = new Button("Execute…");
     private final Button stop = new Button("Stop");
     private final Button resume = new Button("Resume…");
+    private final Label resumeProblem = new Label();
     private final Label status = new Label();
     private final Banner banner = new Banner();
     private final ReleaseBoard board;
@@ -115,6 +116,12 @@ public final class ReleaseTab extends BorderPane {
      * until they end, or two would build in one repository at once.
      */
     private boolean droppedRunning;
+    /** The newest run's state is read for Resume…'s question, or the question is open: nothing else starts. */
+    private boolean asking;
+    /** The umbrella is read again: no preview or resume starts of what it was. */
+    private boolean rereading;
+    /** Which reading of the umbrella is the newest: an earlier one's answer is ignored. */
+    private long rereads;
     private ReleaseWatch watch;
     private final ReadOnlyBooleanWrapper releasing = new ReadOnlyBooleanWrapper();
     private final AtomicBoolean stopAsked = new AtomicBoolean();
@@ -199,11 +206,15 @@ public final class ReleaseTab extends BorderPane {
         execute.getStyleClass().add("danger");
         execute.setOnAction(e -> execute());
         stop.setOnAction(e -> stop());
-        resume.setOnAction(e -> resume());
+        resume.setOnAction(e -> resumeNewest());
+        resumeProblem.getStyleClass().add("cell--broken");
+        resumeProblem.setWrapText(true);
+        resumeProblem.setMinWidth(0);
+        resumeProblem.managedProperty().bind(resumeProblem.textProperty().isNotEmpty());
         status.getStyleClass().add("status-line");
         Region spacer = new Region();
         HBox.setHgrow(spacer, Priority.ALWAYS);
-        HBox buttons = new HBox(8, preview, execute, stop, resume, spacer, status);
+        HBox buttons = new HBox(8, preview, execute, stop, resume, resumeProblem, spacer, status);
         buttons.setAlignment(Pos.CENTER_LEFT);
 
         output.setEditable(false);
@@ -252,18 +263,51 @@ public final class ReleaseTab extends BorderPane {
 
     /** Reads the umbrella again after a run: its rows start over, and any preview is of the old state. */
     public void reopen() {
+        reread(false);
+    }
+
+    /**
+     * Reads the umbrella again after the Config tab saved. What was previewed was of the config before, so it is
+     * dropped at once; the requests typed in the rows stay.
+     */
+    public void configSaved() {
+        if (running()) {
+            // Its end reads the umbrella again.
+            return;
+        }
+        if (previewing) {
+            dropPreview();
+        }
+        table.getItems().forEach(row -> row.cut.set(""));
+        verdicts.getChildren().clear();
+        banner.hide();
+        status.setText("sluice.yml was saved: the next preview reads it.");
+        reread(true);
+    }
+
+    private void reread(boolean keepRequests) {
         Path root = umbrella.root();
+        long current = ++rereads;
+        rereading = true;
+        armed = Optional.empty();
+        previewed = Optional.empty();
+        buttons();
         Io.async(() -> Umbrella.open(root)).whenComplete((reread, error) -> Platform.runLater(() -> {
+            if (current != rereads) {
+                return;
+            }
+            rereading = false;
             if (error != null) {
                 status.setText("Could not read the umbrella again: " + Io.message(error));
+                buttons();
                 return;
             }
             umbrella = reread;
+            Map<String, String> requests = keepRequests ? spec().picked() : Map.of();
             table.getItems().setAll(reread.modules().stream().map(Row::new).toList());
+            table.getItems().forEach(row -> row.request.set(requests.getOrDefault(row.module.name(), "")));
             Io.async(() -> Links.of(reread.modules()))
                     .thenAccept(links -> Platform.runLater(() -> board.setLinks(links)));
-            armed = Optional.empty();
-            previewed = Optional.empty();
             specChanged();
         }));
     }
@@ -285,10 +329,7 @@ public final class ReleaseTab extends BorderPane {
     /** Asks the run to stop after the step it is on. */
     public void stop() {
         if (previewing) {
-            // A preview tags nothing: dropped at once, its answer ignored when it comes.
-            previewRun++;
-            previewing = false;
-            droppedRunning = true;
+            dropPreview();
             status.setText("Preview dropped; its current gate ends in the background first.");
             buttons();
             return;
@@ -299,6 +340,13 @@ public final class ReleaseTab extends BorderPane {
         stopAsked.set(true);
         stop.setDisable(true);
         status.setText("Stopping after the current step…");
+    }
+
+    /** A preview tags nothing: dropped at once, its answer ignored when it comes. */
+    private void dropPreview() {
+        previewRun++;
+        previewing = false;
+        droppedRunning = true;
     }
 
     /** Called on the FX thread once a run returns. */
@@ -349,6 +397,11 @@ public final class ReleaseTab extends BorderPane {
         return resume;
     }
 
+    /** Why the last run's state could not be read; empty when it was. */
+    String resumeProblem() {
+        return resumeProblem.getText();
+    }
+
     Banner banner() {
         return banner;
     }
@@ -380,12 +433,17 @@ public final class ReleaseTab extends BorderPane {
     private void buttons() {
         boolean busy = running();
         ReleaseSpec spec = spec();
-        preview.setDisable(busy || previewing || droppedRunning || spec.empty());
-        execute.setDisable(busy || previewing || droppedRunning || armed.isEmpty() || !armed.get().equals(spec));
+        boolean held = busy || previewing || droppedRunning || asking || rereading;
+        preview.setDisable(held || spec.empty());
+        execute.setDisable(held || armed.isEmpty() || !armed.get().equals(spec));
         stop.setDisable(!(busy || previewing) || stopAsked.get());
-        resume.setDisable(busy || previewing || resumable.isEmpty());
+        resume.setDisable(!mayResume() || resumable.isEmpty());
         all.setDisable(busy);
         table.setEditable(!busy);
+    }
+
+    private boolean mayResume() {
+        return !running() && !previewing && !droppedRunning && !asking && !rereading;
     }
 
     private void preview() {
@@ -434,7 +492,7 @@ public final class ReleaseTab extends BorderPane {
             row.cut.set(result.plan().decision(row.module).map(ReleaseTab::cutText).orElse(""));
         }
         result.verdicts().forEach(this::verdict);
-        List<String> tags = ReleaseConfirm.tags(result.plan(), umbrella.config().tagPattern());
+        List<String> tags = ReleaseConfirm.tags(result.cuts());
         if (tags.isEmpty()) {
             status.setText("Nothing to release.");
         } else if (result.refused()) {
@@ -484,33 +542,43 @@ public final class ReleaseTab extends BorderPane {
         if (armed.isEmpty() || !armed.get().equals(spec) || previewed.isEmpty()) {
             return;
         }
-        List<String> tags = ReleaseConfirm.tags(previewed.get().plan(), umbrella.config().tagPattern());
-        if (!ReleaseConfirm.ask(getScene() == null ? null : getScene().getWindow(), spec.executeCommandLine(), tags,
-                ReleaseConfirm.forced(previewed.get().verdicts()), WARNING)) {
+        Release.Preview shown = previewed.get();
+        if (!ReleaseConfirm.ask(getScene() == null ? null : getScene().getWindow(), spec.executeCommandLine(),
+                ReleaseConfirm.tags(shown.cuts()), ReleaseConfirm.forced(shown.verdicts()), WARNING)) {
             return;
         }
-        start(spec, (stopFlag, events) -> backend.run(umbrella.root(), spec, stopFlag, events));
+        start(spec, (stopFlag, events) -> backend.run(umbrella.root(), spec, shown.cuts(), stopFlag, events));
     }
 
     /**
-     * Reads the newest run again, then asks to go on with it as Resume… does: a run in a terminal may have stopped
-     * since this tab last read it. Nothing while Resume… is greyed.
+     * Reads the newest run again, then asks to go on with it: a run in a terminal may have stopped, gone on or
+     * finished since this tab last read it. Nothing while a run or a preview goes, or the question is open.
      */
     public void resumeNewest() {
-        refreshResumable(this::resume);
+        if (!mayResume()) {
+            return;
+        }
+        asking = true;
+        buttons();
+        refreshResumable(() -> {
+            try {
+                resume();
+            } finally {
+                asking = false;
+                buttons();
+            }
+        });
     }
 
     private void resume() {
-        if (resume.isDisabled() || resumable.isEmpty()) {
+        if (resumable.isEmpty()) {
+            if (resumeProblem.getText().isEmpty()) {
+                status.setText("Nothing is left to resume.");
+            }
             return;
         }
         ReleaseSpec spec = spec();
-        List<String> left = resumable.get().modules().stream()
-                .filter(entry -> entry.stage() != Stage.SNAPSHOT)
-                .map(entry -> "    " + entry.module() + "  " + entry.version().tag(umbrella.config().tagPattern())
-                        + "  (" + entry.stage().name().toLowerCase().replace('_', ' ') + ")"
-                        + (entry.detail().isBlank() ? "" : ": " + entry.detail()))
-                .toList();
+        List<String> left = resumable.get().left().stream().map(this::resumed).toList();
         if (!ReleaseConfirm.ask(getScene() == null ? null : getScene().getWindow(), spec.resumeCommandLine(),
                 left, "Goes on with the newest run that did not finish, each module from the stage it reached; "
                         + "the stage says where it stopped, and why when the run said. The request rows and "
@@ -518,6 +586,15 @@ public final class ReleaseTab extends BorderPane {
             return;
         }
         start(spec, (stopFlag, events) -> backend.resume(umbrella.root(), spec, stopFlag, events));
+    }
+
+    /** One module a resume goes on with: the tag it would have, and where the run left it. */
+    private String resumed(ReleaseState.Entry entry) {
+        String pattern = umbrella.config().tagPattern();
+        String was = entry.stage() == Stage.FAILED ? "in place of " + entry.version().tag(pattern) + ", failed"
+                : entry.stage().name().toLowerCase().replace('_', ' ');
+        return "    " + entry.module() + "  " + entry.resumed().version().tag(pattern) + "  (" + was + ")"
+                + (entry.detail().isBlank() ? "" : ": " + entry.detail());
     }
 
     @FunctionalInterface
@@ -631,12 +708,9 @@ public final class ReleaseTab extends BorderPane {
     private void refreshResumable(Runnable then) {
         Io.async(() -> backend.resumable(umbrella.root())).whenComplete((state, error) -> Platform.runLater(() -> {
             resumable = error == null ? state : Optional.empty();
-            if (error != null) {
-                status.setText("Could not read the last run's state: " + Io.message(error));
-            }
-            resume.setText(resumable.map(s -> "Resume… (" + s.modules().stream()
-                    .filter(e -> e.stage() != Stage.SNAPSHOT).count() + " left)")
-                    .orElse("Resume…"));
+            resumeProblem.setText(error == null ? ""
+                    : "Could not read the last run's state: " + Io.message(error));
+            resume.setText(resumable.map(s -> "Resume… (" + s.left().size() + " left)").orElse("Resume…"));
             buttons();
             then.run();
         }));

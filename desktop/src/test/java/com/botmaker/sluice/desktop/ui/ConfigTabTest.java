@@ -8,14 +8,18 @@ import com.botmaker.sluice.testing.FixtureUmbrella;
 import javafx.beans.property.BooleanProperty;
 import javafx.beans.property.SimpleBooleanProperty;
 import javafx.event.ActionEvent;
+import javafx.scene.control.ButtonType;
 import javafx.scene.control.ComboBox;
 import javafx.scene.control.TextField;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -135,6 +139,30 @@ class ConfigTabTest extends FxHeadless {
 
         assertEquals(outside, Files.readString(fixture.root().resolve("sluice.yml")));
         assertTrue(tab.dirty());
+    }
+
+    @Test
+    void aSaveIsToldBeforeItsCommitIsOffered() throws Exception {
+        String edited = YAML.replace("main", "release");
+        AtomicReference<String> onDisk = new AtomicReference<>();
+        interact(() -> tab.setOnSaved(() -> {
+            try {
+                onDisk.set(Files.readString(fixture.root().resolve("sluice.yml")));
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+        }));
+        interact(() -> {
+            tab.select(ConfigTab.YAML);
+            tab.yamlArea().setText(edited);
+        });
+        waitFor(() -> tab.graphView().isPresent());
+
+        interact(() -> tab.saveButton().fire());
+        waitFor(() -> lookup(".dialog-pane").tryQuery().isPresent());
+
+        assertEquals(edited, onDisk.get());
+        answer(ButtonType.CLOSE);
     }
 
     @Test

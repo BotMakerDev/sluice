@@ -538,6 +538,37 @@ class ReleaseTest {
     }
 
     @Test
+    void aCommitMadeSinceThePreviewThatChangesTheTagsRefusesTheRun() {
+        FixtureUmbrella umbrella = pinned(tmp).module("c", pom("c", "0.2.1-SNAPSHOT", "")).tag("c", "v0.2.0").push("c");
+        Requests all = Requests.parse(List.of(), Optional.of(Level.PATCH));
+        Cuts agreed = Release.preview(umbrella.root(), all, PREVIEW, wiring(served())).cuts();
+        assertEquals("{a=v1.0.1, b=v0.1.1}", agreed.toString());
+        umbrella.commit("c", "src/C.java", "class C {}\n").push("c");
+
+        Refusal refusal = assertThrows(Refusal.class, () -> Release.run(umbrella.root(), all, EXECUTE,
+                Optional.of(agreed), () -> false, event -> {
+                }, wiring(served())));
+
+        assertTrue(refusal.getMessage().contains("c=v0.2.1") && refusal.getMessage().contains("preview again"),
+                refusal.getMessage());
+        assertEquals(List.of("v1.0.0"), tags(umbrella, "a"));
+        assertFalse(Files.exists(umbrella.root().resolve(StateFile.DIR)));
+    }
+
+    @Test
+    void aRunThatCutsWhatWasAgreedReachesItsGates() throws Exception {
+        FixtureUmbrella umbrella = pinned(tmp);
+        Requests all = Requests.parse(List.of(), Optional.of(Level.PATCH));
+        Cuts agreed = Release.preview(umbrella.root(), all, PREVIEW, wiring(served())).cuts();
+        Files.writeString(umbrella.dir("b").resolve("src/B.java"), "class B { int notCommitted; }\n");
+
+        Outcome outcome = Release.run(umbrella.root(), all, EXECUTE, Optional.of(agreed), () -> false, event -> {
+        }, wiring(served()));
+
+        assertEquals(Status.REFUSED, outcome.status());
+    }
+
+    @Test
     void gateRefusalTagsNothing() throws Exception {
         FixtureUmbrella umbrella = pinned(tmp);
         Files.writeString(umbrella.dir("b").resolve("src/B.java"), "class B { int notCommitted; }\n");

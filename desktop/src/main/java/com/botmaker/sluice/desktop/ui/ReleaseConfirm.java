@@ -3,7 +3,7 @@
 
 package com.botmaker.sluice.desktop.ui;
 
-import com.botmaker.sluice.decide.Plan;
+import com.botmaker.sluice.execute.Cuts;
 import com.botmaker.sluice.gate.GateVerdict;
 import javafx.geometry.Insets;
 import javafx.scene.control.ButtonBar;
@@ -32,11 +32,9 @@ final class ReleaseConfirm {
     private ReleaseConfirm() {
     }
 
-    /** One line per tag the plan would cut, indented for the list. Empty when the plan releases nothing. */
-    static List<String> tags(Plan plan, String tagPattern) {
-        return plan.releasing().entrySet().stream()
-                .map(cut -> "    " + cut.getKey().name() + "  " + cut.getValue().tag(tagPattern))
-                .toList();
+    /** One line per tag cut, indented for the list. Empty when the plan releases nothing. */
+    static List<String> tags(Cuts cuts) {
+        return cuts.tags().entrySet().stream().map(cut -> "    " + cut.getKey() + "  " + cut.getValue()).toList();
     }
 
     /** One line per refusal {@code --force} lifted in the preview, for the operator to read before cutting. */

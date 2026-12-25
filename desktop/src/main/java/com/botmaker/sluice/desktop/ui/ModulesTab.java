@@ -86,8 +86,11 @@ public final class ModulesTab extends BorderPane {
     private BooleanSupplier blocked = () -> false;
     private final Consumer<String> open;
     private final TableView<Row> table = new TableView<>();
+    private final TableColumn<Row, String> onMain = new TableColumn<>();
     private final Label status = new Label();
     private final Button refresh = new Button("Refresh");
+    /** Which reading of the umbrella is the newest: an earlier one's answer is ignored. */
+    private long refreshes;
 
     public ModulesTab(Umbrella umbrella, Consumer<String> open) {
         this.umbrella = umbrella;
@@ -99,7 +102,7 @@ public final class ModulesTab extends BorderPane {
         name.setPrefWidth(220);
         TableColumn<Row, String> kind = new TableColumn<>("Kind");
         kind.setCellValueFactory(c -> new SimpleStringProperty(c.getValue().module.kind().id()));
-        TableColumn<Row, String> onMain = new TableColumn<>("On " + umbrella.config().branch());
+        onMain.setText(onBranch(umbrella));
         onMain.setCellValueFactory(c -> c.getValue().onMain);
         onMain.setPrefWidth(130);
         table.getColumns().setAll(List.of(name, kind, onMain,
@@ -133,9 +136,14 @@ public final class ModulesTab extends BorderPane {
         refresh.setDisable(true);
         status.setText("Reading the umbrella…");
         Path root = umbrella.root();
+        long current = ++refreshes;
         Io.async(() -> Umbrella.open(root)).whenComplete((reread, unreadable) -> Platform.runLater(() -> {
+            if (current != refreshes) {
+                return;
+            }
             if (unreadable == null) {
                 umbrella = reread;
+                onMain.setText(onBranch(reread));
                 table.getItems().setAll(reread.modules().stream().map(Row::new).toList());
                 ask();
             } else {
@@ -143,6 +151,10 @@ public final class ModulesTab extends BorderPane {
                 status.setText("Could not read the umbrella again: " + Io.message(unreadable));
             }
         }));
+    }
+
+    private static String onBranch(Umbrella umbrella) {
+        return "On " + umbrella.config().branch();
     }
 
     private void ask() {

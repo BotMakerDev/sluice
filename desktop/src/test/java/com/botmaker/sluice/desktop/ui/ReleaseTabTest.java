@@ -4,21 +4,28 @@
 package com.botmaker.sluice.desktop.ui;
 
 import com.botmaker.sluice.Level;
+import com.botmaker.sluice.Refusal;
+import com.botmaker.sluice.Version;
 import com.botmaker.sluice.decide.Decider;
 import com.botmaker.sluice.decide.Plan;
 import com.botmaker.sluice.desktop.Fixtures;
 import com.botmaker.sluice.desktop.model.ReleaseSpec;
 import com.botmaker.sluice.desktop.model.Umbrella;
+import com.botmaker.sluice.execute.Cuts;
 import com.botmaker.sluice.execute.Event;
 import com.botmaker.sluice.execute.Release;
 import com.botmaker.sluice.execute.ReleaseState;
+import com.botmaker.sluice.execute.Stage;
 import com.botmaker.sluice.gate.GateVerdict;
+import javafx.scene.control.ButtonType;
+import javafx.scene.control.TextArea;
 import javafx.scene.control.TextField;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.testfx.util.WaitForAsyncUtils;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -29,6 +36,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -47,7 +55,8 @@ class ReleaseTabTest extends FxHeadless {
     private static final class Fake implements ReleaseBackend {
         final List<ReleaseSpec> previewed = new ArrayList<>();
         List<GateVerdict> verdicts = List.of(new GateVerdict("clean", GateVerdict.Status.OK, "every tree clean", ""));
-        Optional<ReleaseState> resumable = Optional.empty();
+        volatile Supplier<Optional<ReleaseState>> resumable = Optional::empty;
+        volatile Cuts agreed;
         /** A preview or a run answers only once this is down: a test holds it to act while it runs. */
         CountDownLatch hold = new CountDownLatch(0);
 
@@ -62,11 +71,13 @@ class ReleaseTabTest extends FxHeadless {
             Umbrella read = Umbrella.open(root);
             Plan plan = Decider.decide(read.graph(), read.config(), spec.requests(),
                     spec.options(false).dependents(read.config()));
-            return new Release.Preview(plan, verdicts);
+            return new Release.Preview(plan, read.config().tagPattern(), verdicts);
         }
 
         @Override
-        public Release.Outcome run(Path root, ReleaseSpec spec, BooleanSupplier stop, Consumer<Event> events) {
+        public Release.Outcome run(Path root, ReleaseSpec spec, Cuts agreed, BooleanSupplier stop,
+                                   Consumer<Event> events) {
+            this.agreed = agreed;
             try {
                 hold.await();
             } catch (InterruptedException e) {
@@ -82,7 +93,7 @@ class ReleaseTabTest extends FxHeadless {
 
         @Override
         public Optional<ReleaseState> resumable(Path root) {
-            return resumable;
+            return resumable.get();
         }
     }
 
@@ -146,6 +157,104 @@ class ReleaseTabTest extends FxHeadless {
         backend.hold.countDown();
         waitFor(() -> atEnd.get() != null);
         assertFalse(atEnd.get(), "the tabs reload once nothing is blocked");
+        assertEquals("{a=v1.0.1, b=v0.1.1}", backend.agreed.toString());
+    }
+
+    private static ReleaseState stopped(ReleaseState.Entry... entries) {
+        return new ReleaseState(ReleaseState.Status.STOPPED, List.of(entries));
+    }
+
+    private static ReleaseState.Entry entry(String module, int patch, Stage stage, String detail) {
+        return new ReleaseState.Entry(module, new Version(1, 0, patch), stage, detail);
+    }
+
+    private String asked() {
+        waitFor(() -> lookup(".dialog-pane .text-area").tryQuery().isPresent());
+        return lookup(".dialog-pane .text-area").queryAs(TextArea.class).getText();
+    }
+
+    @Test
+    void resumeListsWhatItWouldCutAsTheRunIsNow() {
+        backend.resumable = () -> Optional.of(stopped(entry("a", 1, Stage.DECIDED, "")));
+        interact(() -> tab.setShowing(true));
+        waitFor(() -> !tab.resumeButton().isDisabled());
+        backend.resumable = () -> Optional.of(stopped(entry("a", 1, Stage.FAILED, "the build broke"),
+                entry("b", 2, Stage.DECIDED, ""), entry("c", 3, Stage.SNAPSHOT, "")));
+
+        later(() -> tab.resumeButton().fire());
+        String list = asked();
+        answer(ButtonType.CANCEL);
+
+        assertTrue(list.contains("a  v1.0.2") && list.contains("v1.0.1") && list.contains("the build broke"), list);
+        assertTrue(list.contains("b  v1.0.2"), list);
+        assertFalse(list.contains("c  "), list);
+        waitFor(() -> !tab.resumeButton().isDisabled());
+        assertEquals("Resume… (2 left)", tab.resumeButton().getText());
+    }
+
+    @Test
+    void resumeAsksNothingOnceTheRunWasFinishedElsewhere() {
+        backend.resumable = () -> Optional.of(stopped(entry("a", 1, Stage.DECIDED, "")));
+        interact(() -> tab.setShowing(true));
+        waitFor(() -> !tab.resumeButton().isDisabled());
+        backend.resumable = Optional::empty;
+
+        later(() -> tab.resumeButton().fire());
+        waitFor(() -> tab.resumeButton().getText().equals("Resume…"));
+        settle();
+
+        assertTrue(lookup(".dialog-pane").tryQuery().isEmpty());
+        assertTrue(tab.resumeButton().isDisabled());
+    }
+
+    @Test
+    void aStateThatDoesNotReadIsSaidBesideResumeUntilItReads() throws TimeoutException {
+        backend.resumable = () -> {
+            throw new Refusal("x.json: not a sluice state file");
+        };
+        interact(() -> tab.setShowing(true));
+        waitFor(() -> tab.resumeProblem().contains("x.json: not a sluice state file"));
+        previewAllPatch();
+        assertTrue(tab.resumeProblem().contains("x.json"), "a preview's status does not hide it");
+
+        backend.resumable = Optional::empty;
+        interact(() -> tab.setShowing(true));
+        waitFor(() -> tab.resumeProblem().isEmpty());
+    }
+
+    @Test
+    void aSavedConfigDisarmsExecuteAndKeepsTheRequests() throws Exception {
+        interact(() -> tab.request("a", "minor"));
+        previewAllPatch();
+        assertFalse(tab.executeButton().isDisabled());
+        Files.writeString(umbrella.root().resolve("sluice.yml"), "changelog: true\ntag: \"r{version}\"\n");
+
+        interact(() -> tab.configSaved());
+        assertTrue(tab.executeButton().isDisabled());
+        assertEquals("", tab.cut("a"));
+        waitFor(() -> !tab.previewButton().isDisabled());
+
+        assertTrue(tab.executeButton().isDisabled());
+        assertEquals("minor", tab.spec().picked().get("a"));
+    }
+
+    @Test
+    void aConfigSavedWhileAPreviewRunsDropsIt() {
+        backend.hold = new CountDownLatch(1);
+        interact(() -> tab.all().setSelected(true));
+        interact(() -> tab.previewButton().fire());
+
+        backend.resumable = () -> Optional.of(stopped(entry("a", 1, Stage.DECIDED, "")));
+        interact(() -> tab.setShowing(true));
+        interact(() -> tab.configSaved());
+        settle();
+        assertTrue(tab.resumeButton().isDisabled(), "the dropped preview's gates still run");
+        backend.hold.countDown();
+        waitFor(() -> !tab.previewButton().isDisabled());
+        assertFalse(tab.resumeButton().isDisabled());
+
+        assertTrue(tab.executeButton().isDisabled());
+        assertEquals("", tab.cut("a"));
     }
 
     @Test

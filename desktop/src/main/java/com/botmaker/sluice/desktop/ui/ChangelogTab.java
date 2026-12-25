@@ -28,6 +28,7 @@ import javafx.scene.layout.Priority;
 import javafx.scene.layout.Region;
 import javafx.scene.layout.VBox;
 
+import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
@@ -39,7 +40,12 @@ import java.util.Optional;
  */
 public final class ChangelogTab extends BorderPane {
 
-    private final Umbrella umbrella;
+    /** What a reload read: the umbrella, and each module's changelog by its name. */
+    private record Reread(Umbrella umbrella, Map<String, ChangelogFile> files) {
+    }
+
+    /** Read again by each reload: the config may name another tag pattern or other modules. */
+    private Umbrella umbrella;
     private final ListView<Module> modules = new ListView<>();
     private final Map<String, ChangelogFile> read = new HashMap<>();
     private final TextArea editor = new TextArea();
@@ -60,6 +66,9 @@ public final class ChangelogTab extends BorderPane {
     /** Set while a save writes, and while a reload reads: neither starts during the other or a second time. */
     private boolean saving;
     private boolean reading;
+    /** Which reload is the newest: an earlier one's answer is ignored. */
+    private long reloads;
+    private boolean reloadAfterSave;
     private ObservableBooleanValue blocked = new SimpleBooleanProperty();
     /** Set while the list goes back to the module whose edit was kept. */
     private boolean switching;
@@ -89,15 +98,14 @@ public final class ChangelogTab extends BorderPane {
             if (switching) {
                 return;
             }
-            if (dirty() && !discard(was)) {
-                switching = true;
-                Platform.runLater(() -> {
-                    modules.getSelectionModel().select(was);
-                    switching = false;
-                });
-                return;
+            boolean asked = dirty();
+            if (!asked || discard(was)) {
+                open(is);
             }
-            open(is);
+            if (asked) {
+                switching = true;
+                Platform.runLater(this::selectShown);
+            }
         });
         modules.setPrefWidth(280);
 
@@ -145,34 +153,77 @@ public final class ChangelogTab extends BorderPane {
 
     /** Reads every module's changelog again; an edit not saved is kept only for the module on screen. */
     public void reload() {
+        reload(true);
+    }
+
+    /** {@code say} is whether the status line tells what was read, or keeps what a save said. */
+    private void reload(boolean say) {
+        if (saving) {
+            // What it reads could be the file as it was before the save.
+            reloadAfterSave = true;
+            return;
+        }
+        long current = ++reloads;
         reading = true;
         edited();
-        String tagPattern = umbrella.config().tagPattern();
+        Path root = umbrella.root();
         Io.async(() -> {
+            Umbrella now = Umbrella.open(root);
             Map<String, ChangelogFile> files = new HashMap<>();
-            for (Module module : umbrella.modules()) {
-                files.put(module.name(), ChangelogFile.read(module, tagPattern));
+            for (Module module : now.modules()) {
+                files.put(module.name(), ChangelogFile.read(module, now.config().tagPattern()));
             }
-            return files;
-        }).whenComplete((files, error) -> Platform.runLater(() -> {
+            return new Reread(now, files);
+        }).whenComplete((reread, error) -> Platform.runLater(() -> {
+            if (current != reloads) {
+                return;
+            }
             reading = false;
             edited();
             if (error != null) {
                 status.setText(Io.message(error));
                 return;
             }
+            umbrella = reread.umbrella();
             read.clear();
-            read.putAll(files);
-            modules.refresh();
-            Module selected = modules.getSelectionModel().getSelectedItem();
-            if (selected == null && !modules.getItems().isEmpty()) {
-                modules.getSelectionModel().selectFirst();
-            } else if (selected != null && !dirty()) {
-                open(selected);
+            read.putAll(reread.files());
+            showModules();
+            if (say) {
+                long noted = read.values().stream().filter(ChangelogFile::hasNotes).count();
+                status.setText(blocked.get() ? BLOCKED
+                        : noted + " of " + read.size() + " modules have " + Changelog.UNRELEASED + " notes");
             }
-            long noted = files.values().stream().filter(ChangelogFile::hasNotes).count();
-            status.setText(blocked.get() ? BLOCKED : noted + " of " + files.size() + " modules have " + Changelog.UNRELEASED + " notes");
         }));
+    }
+
+    /** Lists the umbrella's modules as read last; the one on screen stays, and so does an edit of it. */
+    private void showModules() {
+        Optional<Module> kept = shown.map(ChangelogFile::module)
+                .or(() -> Optional.ofNullable(modules.getSelectionModel().getSelectedItem()))
+                .flatMap(module -> umbrella.module(module.name()));
+        switching = true;
+        modules.getItems().setAll(umbrella.modules());
+        modules.getSelectionModel().clearSelection();
+        kept.or(() -> dirty() ? Optional.empty() : umbrella.modules().stream().findFirst())
+                .ifPresent(module -> modules.getSelectionModel().select(module));
+        switching = false;
+        modules.refresh();
+        if (!dirty()) {
+            open(modules.getSelectionModel().getSelectedItem());
+        } else {
+            kept.map(module -> read.get(module.name())).ifPresent(this::describe);
+        }
+    }
+
+    /**
+     * Selects the module on screen, by name, once the question about its edit is answered: a reload may have replaced
+     * the list while the question was open. None is selected when the umbrella no longer has it.
+     */
+    private void selectShown() {
+        switching = true;
+        modules.getSelectionModel().clearSelection();
+        shown.ifPresent(file -> select(file.module().name()));
+        switching = false;
     }
 
     /** While {@code blocked} holds, nothing is saved or committed: a release writes and commits these files itself. */
@@ -213,6 +264,16 @@ public final class ChangelogTab extends BorderPane {
         return commit;
     }
 
+    /** The name of the module the list has selected; empty when none is. */
+    String selected() {
+        Module module = modules.getSelectionModel().getSelectedItem();
+        return module == null ? "" : module.name();
+    }
+
+    String heading() {
+        return heading.getText();
+    }
+
     String status() {
         return status.getText();
     }
@@ -229,13 +290,18 @@ public final class ChangelogTab extends BorderPane {
             return;
         }
         ChangelogFile file = shown.get();
-        heading.setText(file.module().name() + "  ·  " + file.file().getFileName()
-                + file.newest().map(v -> "  ·  newest " + v.tag(umbrella.config().tagPattern())).orElse("  ·  never tagged"));
+        describe(file);
         editor.setText(file.text());
         unedited = editor.getText();
+        edited();
+    }
+
+    /** Shows what stands around the editor: the module's newest tag, the commits since and that tag's section. */
+    private void describe(ChangelogFile file) {
+        heading.setText(file.module().name() + "  ·  " + file.file().getFileName()
+                + file.newest().map(v -> "  ·  newest " + v.tag(umbrella.config().tagPattern())).orElse("  ·  never tagged"));
         commits.setText(file.commits().isEmpty() ? "No commit since." : String.join("\n", file.commits()));
         last.setText(file.lastSection().orElse("No section for it."));
-        edited();
     }
 
     /** Asks whether the unsaved edit of {@code module} may go. */
@@ -275,25 +341,36 @@ public final class ChangelogTab extends BorderPane {
             return andCommit ? commitProblem(file, message) : Optional.<String>empty();
         }).whenComplete((uncommitted, error) -> Platform.runLater(() -> {
             saving = false;
-            if (error != null) {
-                status.setText(Io.message(error));
-                edited();
-                return;
-            }
-            String changelog = file.module().name() + "'s changelog";
-            status.setText(uncommitted.map(why -> "Saved " + changelog + ", not committed: " + why)
-                    .orElse((andCommit ? "Saved and committed " : "Saved ") + changelog + "."));
-            ChangelogFile updated = new ChangelogFile(file.module(), file.file(), text, file.newest(),
-                    file.commits(), file.lastSection());
-            read.put(file.module().name(), updated);
-            // The user may have picked another module while it saved: that one stays on screen.
-            if (shown.isPresent() && shown.get().module().name().equals(file.module().name())) {
-                shown = Optional.of(updated);
-                unedited = typed;
-            }
-            modules.refresh();
+            saved(file, text, typed, andCommit, uncommitted, error);
             edited();
+            if (reloadAfterSave) {
+                reloadAfterSave = false;
+                reload(false);
+            }
         }));
+    }
+
+    /** Shows how a save of {@code file} ended: {@code error} when nothing was written. */
+    private void saved(ChangelogFile file, String text, String typed, boolean andCommit, Optional<String> uncommitted,
+                       Throwable error) {
+        if (error != null) {
+            status.setText(Io.message(error));
+            return;
+        }
+        String changelog = file.module().name() + "'s changelog";
+        status.setText(uncommitted.map(why -> "Saved " + changelog + ", not committed: " + why)
+                .orElse((andCommit ? "Saved and committed " : "Saved ") + changelog + "."));
+        // A reload that kept the edit may have read another newest tag since the file was opened.
+        ChangelogFile known = read.getOrDefault(file.module().name(), file);
+        ChangelogFile updated = new ChangelogFile(file.module(), file.file(), text, known.newest(),
+                known.commits(), known.lastSection());
+        read.put(file.module().name(), updated);
+        // The user may have picked another module while it saved: that one stays on screen.
+        if (shown.isPresent() && shown.get().module().name().equals(file.module().name())) {
+            shown = Optional.of(updated);
+            unedited = typed;
+        }
+        modules.refresh();
     }
 
     /** Commits the saved file; why it could not, else empty: the file is written either way. */

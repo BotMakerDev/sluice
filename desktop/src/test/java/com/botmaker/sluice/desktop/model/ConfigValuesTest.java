@@ -129,6 +129,15 @@ class ConfigValuesTest {
     }
 
     @Test
+    void anArgumentWithBracesIsQuotedSoTheListReadsBackAsItWas() {
+        List<String> arguments = List.of("echo", "${version}", "{}", "x{a}");
+        Command shown = ConfigValues.command(Optional.of(arguments));
+
+        assertEquals("[echo, '${version}', '{}', 'x{a}']", shown.linux());
+        assertEquals(arguments, shown.yaml());
+    }
+
+    @Test
     void aListFieldIsCommaSeparated() {
         assertEquals(List.of("a", "b"), ConfigValues.list(" a, ,b "));
         assertEquals("a, b", ConfigValues.listText(Optional.of(List.of("a", "b"))));

@@ -3,8 +3,8 @@
 
 package com.botmaker.sluice.desktop.ui;
 
-import com.botmaker.sluice.Refusal;
 import com.botmaker.sluice.desktop.model.ReleaseSpec;
+import com.botmaker.sluice.execute.Cuts;
 import com.botmaker.sluice.execute.Event;
 import com.botmaker.sluice.execute.Release;
 import com.botmaker.sluice.execute.ReleaseState;
@@ -22,11 +22,16 @@ interface ReleaseBackend {
 
     Release.Preview preview(Path umbrella, ReleaseSpec spec);
 
-    Release.Outcome run(Path umbrella, ReleaseSpec spec, BooleanSupplier stop, Consumer<Event> events);
+    /** Cuts {@code agreed}, the tags the confirmation listed, or refuses. */
+    Release.Outcome run(Path umbrella, ReleaseSpec spec, Cuts agreed, BooleanSupplier stop, Consumer<Event> events);
 
     Release.Outcome resume(Path umbrella, ReleaseSpec spec, BooleanSupplier stop, Consumer<Event> events);
 
-    /** The newest run's state when it did not finish, so a run of it can go on. */
+    /**
+     * The newest run's state when it did not finish, so a run of it can go on; empty when no run left one.
+     *
+     * @throws com.botmaker.sluice.Refusal when there is one and it cannot be read
+     */
     Optional<ReleaseState> resumable(Path umbrella);
 
     ReleaseBackend REAL = new ReleaseBackend() {
@@ -36,8 +41,9 @@ interface ReleaseBackend {
         }
 
         @Override
-        public Release.Outcome run(Path umbrella, ReleaseSpec spec, BooleanSupplier stop, Consumer<Event> events) {
-            return Release.run(umbrella, spec.requests(), spec.options(true), stop, events);
+        public Release.Outcome run(Path umbrella, ReleaseSpec spec, Cuts agreed, BooleanSupplier stop,
+                                   Consumer<Event> events) {
+            return Release.run(umbrella, spec.requests(), spec.options(true), agreed, stop, events);
         }
 
         @Override
@@ -48,12 +54,8 @@ interface ReleaseBackend {
 
         @Override
         public Optional<ReleaseState> resumable(Path umbrella) {
-            try {
-                ReleaseState state = Release.state(umbrella, Optional.empty()).state();
-                return state.status() == ReleaseState.Status.DONE ? Optional.empty() : Optional.of(state);
-            } catch (Refusal e) {
-                return Optional.empty();
-            }
+            return Release.newest(umbrella).map(Release.Saved::state)
+                    .filter(state -> state.status() != ReleaseState.Status.DONE);
         }
     };
 }

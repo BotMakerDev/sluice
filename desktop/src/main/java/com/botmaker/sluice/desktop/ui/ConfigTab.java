@@ -89,6 +89,8 @@ public final class ConfigTab extends BorderPane {
     private boolean saving;
     private ObservableBooleanValue blocked = new SimpleBooleanProperty();
     private Section current;
+    private Runnable onSaved = () -> {
+    };
 
     public ConfigTab(Umbrella umbrella) {
         this.root = umbrella.root();
@@ -257,6 +259,11 @@ public final class ConfigTab extends BorderPane {
             status.setText(BLOCKED);
         }
         buttons();
+    }
+
+    /** Called on the FX thread once a save wrote the file, before the commit is offered. */
+    public void setOnSaved(Runnable onSaved) {
+        this.onSaved = onSaved;
     }
 
     /** Whether the text differs from the file as last read or saved. */
@@ -483,7 +490,8 @@ public final class ConfigTab extends BorderPane {
             saved = text;
             edited.setText(dirty() ? "Edited — not saved" : "");
             buttons();
-            status.setText("Saved sluice.yml. The Modules tab's Refresh and the next preview read it.");
+            status.setText("Saved sluice.yml. Every tab reads it again.");
+            onSaved.run();
             review(ConfigFile.diff(before, text.text()));
         }));
     }

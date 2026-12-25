@@ -46,11 +46,7 @@ class SluiceDesktopTest extends FxHeadless {
         prefs.opened(fixture.root());
         window = (SluiceDesktop) FxToolkit.setupApplication(() -> new SluiceDesktop(prefs));
         waitFor(() -> lookup(".tab-bar").tryQuery().isPresent());
-        interact(() -> {
-            TabPane tabs = lookup(".tab-bar").queryAs(TabPane.class);
-            tabs.getSelectionModel().select(tabs.getTabs().stream()
-                    .filter(tab -> tab.getText().equals("Changelog")).findFirst().orElseThrow());
-        });
+        select("Changelog");
         waitFor(() -> lookup("#changelog-editor").tryQueryAs(TextArea.class)
                 .filter(editor -> !editor.getText().isEmpty()).isPresent());
         interact(() -> editor().setText(EDIT));
@@ -61,6 +57,14 @@ class SluiceDesktopTest extends FxHeadless {
         // The stage is every test's: it keeps nothing of this window.
         interact(() -> stage.setOnCloseRequest(null));
         node.removeNode();
+    }
+
+    private void select(String title) {
+        interact(() -> {
+            TabPane tabs = lookup(".tab-bar").queryAs(TabPane.class);
+            tabs.getSelectionModel().select(tabs.getTabs().stream()
+                    .filter(tab -> tab.getText().equals(title)).findFirst().orElseThrow());
+        });
     }
 
     private TextArea editor() {
@@ -103,6 +107,30 @@ class SluiceDesktopTest extends FxHeadless {
         requestClose();
 
         waitFor(() -> !stage.isShowing());
+    }
+
+    @Test
+    void aSavedConfigIsWhatTheOtherTabsShow() {
+        interact(() -> editor().setText("# Changelog\n"));
+        waitFor(() -> labelled("newest v1.0.0"));
+
+        select("Config");
+        interact(() -> lookup(".config-sections").queryListView().getSelectionModel().selectLast());
+        interact(() -> lookup("#config-yaml").queryAs(TextArea.class)
+                .setText("changelog: true\nbranch: trunk\ntag: \"r{version}\"\n"));
+        interact(() -> lookup("#config-save").queryButton().fire());
+        answer(ButtonType.CLOSE);
+
+        select("Changelog");
+        waitFor(() -> labelled("never tagged"));
+        select("Modules");
+        waitFor(() -> lookup(".modules-tab .table-view").queryTableView().getColumns().stream()
+                .anyMatch(column -> column.getText().equals("On trunk")));
+    }
+
+    private boolean labelled(String words) {
+        return lookup(".changelog-tab .placeholder-title").queryAllAs(Labeled.class).stream()
+                .anyMatch(label -> label.getText().contains(words));
     }
 
     @Test

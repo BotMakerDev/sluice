@@ -198,6 +198,13 @@ public final class SluiceDesktop extends Application {
         config = new LazyTab<>("Config", () -> {
             ConfigTab tab = new ConfigTab(umbrella);
             tab.setBlocked(release.releasing());
+            tab.setOnSaved(() -> {
+                // The branch, the tag pattern and what a preview decided come from the file: every tab reads it again.
+                modules.refresh();
+                release.configSaved();
+                changelog.ifBuilt(ChangelogTab::reload);
+                releases.ifBuilt(ReleasesTab::reload);
+            });
             return tab;
         });
         release.setOnEnded(() -> {

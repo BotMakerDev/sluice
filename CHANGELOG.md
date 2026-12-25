@@ -38,6 +38,18 @@ All notable changes to this project are documented here, in the format of
   window call its CI unknown. A workflow with no run on that commit still asks for nothing. When a release
   reruns a red run, that release is refused unless the rerun passes, also when the wait runs out or the rerun is
   cancelled.
+- **The window cuts the tags it listed, or none.** *Execute…* gives the run the tags its question showed. When a commit
+  or an edit made since the preview would change them, the run is refused before it changes anything, and names both
+  sets. Saving `sluice.yml` in the Config tab drops the preview; the requests typed in the rows stay.
+- **The window's *Resume…* lists what it would cut.** A version that failed to publish shows the next patch that takes its
+  place, not the failed tag. The newest run's state is read again before each question, so a run finished in a terminal
+  is not offered. It waits, as *Preview* does, for the gates of a preview that was dropped.
+- **A state file that cannot be read is said beside *Resume…***, instead of in the status line, where the next message
+  replaced it.
+- **Every tab reads `sluice.yml` again once the Config tab saves it.** The Changelog and Releases tabs kept the tag
+  pattern, and the Modules tab's column the branch, of when the window opened.
+- **The Config tab quotes a command's argument that has braces**, such as `${version}`: written plain in a list, it
+  made YAML that did not read back.
 - **On Windows, `sluice update` opens the MSI's installer from a temporary folder whose path has a space.**
 - A state file written by an older sluice that stopped inside a release commit reads as not started: commit, stash or
   undo that module's changes before `sluice resume`. One stopped between its release commit and its tag names no

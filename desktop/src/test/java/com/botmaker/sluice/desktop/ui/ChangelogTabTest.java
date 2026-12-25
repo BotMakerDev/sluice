@@ -136,6 +136,42 @@ class ChangelogTabTest extends FxHeadless {
     }
 
     @Test
+    void reloadReadsTheConfigAgainAndKeepsAnEdit() {
+        open(TEXT);
+        interact(() -> tab.select("b"));
+        assertTrue(tab.heading().contains("newest v0.1.0"), tab.heading());
+
+        Fixtures.config(fixture, "changelog: true\ntag: \"r{version}\"\n");
+        interact(() -> tab.reload());
+        waitFor(() -> tab.heading().contains("never tagged"));
+        assertTrue(tab.heading().startsWith("b "), tab.heading());
+
+        type(EDIT);
+        Fixtures.config(fixture, "changelog: true\n");
+        interact(() -> tab.reload());
+        waitFor(() -> !tab.reloadButton().isDisabled());
+        assertEquals(EDIT, tab.editor().getText());
+        assertTrue(tab.heading().contains("newest v0.1.0"), tab.heading());
+    }
+
+    @Test
+    void theListFollowsTheEditorWhenAReloadEndsWhileTheEditIsAskedAbout() {
+        open(TEXT);
+        for (ButtonType button : new ButtonType[] {ButtonType.CANCEL, ButtonType.OK}) {
+            type(EDIT);
+            later(() -> tab.select("b"));
+            waitFor(() -> lookup(".dialog-pane").tryQuery().isPresent());
+            interact(() -> tab.reload());
+            waitFor(() -> !tab.reloadButton().isDisabled());
+            answer(button);
+
+            String shown = button == ButtonType.OK ? "b" : "a";
+            waitFor(() -> tab.selected().equals(shown));
+            assertTrue(tab.heading().startsWith(shown + " "), tab.heading());
+        }
+    }
+
+    @Test
     void nothingIsSavedWhileTheFilesAreReadAgain() {
         open(TEXT);
 

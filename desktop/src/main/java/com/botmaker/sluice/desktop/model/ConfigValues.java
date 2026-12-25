@@ -23,7 +23,8 @@ import java.util.regex.Pattern;
 public final class ConfigValues {
 
     private static final List<String> CHANGELOG = List.of("changelog");
-    private static final Pattern PLAIN = Pattern.compile("[A-Za-z0-9_./${}=+-][A-Za-z0-9_./${}=+@-]*");
+    /** An item written without quotes. Braces are not in it: in a list, YAML reads them as a map. */
+    private static final Pattern PLAIN = Pattern.compile("[A-Za-z0-9_./$=+-][A-Za-z0-9_./$=+@-]*");
 
     private ConfigValues() {
     }

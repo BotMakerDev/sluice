@@ -4,7 +4,6 @@
 package com.botmaker.sluice.execute;
 
 import com.botmaker.sluice.Git;
-import com.botmaker.sluice.Level;
 import com.botmaker.sluice.PinMoves;
 import com.botmaker.sluice.Proc;
 import com.botmaker.sluice.Refusal;
@@ -133,6 +132,15 @@ public final class Release {
     public record Saved(Path file, ReleaseState state) {
     }
 
+    /**
+     * The newest run's state under {@code releases/}; empty when no run left one.
+     *
+     * @throws Refusal when there is one and it cannot be read
+     */
+    public static Optional<Saved> newest(Path umbrella) {
+        return StateFile.newest(umbrella).map(at -> new Saved(at, StateFile.read(at)));
+    }
+
     /** The state in {@code file}, or the newest run's under {@code releases/} when it is empty. */
     public static Saved state(Path umbrella, Optional<Path> file) {
         Path at = file.or(() -> StateFile.newest(umbrella)).orElseThrow(() -> new Refusal(NO_STATE));
@@ -174,10 +182,24 @@ public final class Release {
         return run(umbrella, requests, options, stop, events, Wiring.real());
     }
 
+    /**
+     * Releases {@code requests} as a person agreed to it: refused before anything changes when it would cut other
+     * tags than {@code agreed}, which {@link Preview#cuts} gave.
+     */
+    public static Outcome run(Path umbrella, Requests requests, Options options, Cuts agreed, BooleanSupplier stop,
+                              Consumer<Event> events) {
+        return run(umbrella, requests, options, Optional.of(agreed), stop, events, Wiring.real());
+    }
+
     static Outcome run(Path umbrella, Requests requests, Options options, BooleanSupplier stop,
                        Consumer<Event> events, Wiring wiring) {
+        return run(umbrella, requests, options, Optional.empty(), stop, events, wiring);
+    }
+
+    static Outcome run(Path umbrella, Requests requests, Options options, Optional<Cuts> agreed,
+                       BooleanSupplier stop, Consumer<Event> events, Wiring wiring) {
         return alone(umbrella, options, events,
-                () -> stashing(umbrella, requests, options, stop, events, wiring));
+                () -> stashing(umbrella, requests, options, agreed, stop, events, wiring));
     }
 
     /**
@@ -193,11 +215,16 @@ public final class Release {
         }
     }
 
-    private static Outcome stashing(Path umbrella, Requests requests, Options options, BooleanSupplier stop,
-                                    Consumer<Event> events, Wiring wiring) {
+    private static Outcome stashing(Path umbrella, Requests requests, Options options, Optional<Cuts> agreed,
+                                    BooleanSupplier stop, Consumer<Event> events, Wiring wiring) {
         Config config = ConfigLoader.load(umbrella);
         Graph graph = Graph.build(UmbrellaLayout.of(umbrella), config);
         Plan plan = Decider.decide(graph, config, requests, options.dependents(config));
+        Cuts decided = Cuts.of(plan, config.tagPattern());
+        if (agreed.isPresent() && !agreed.get().equals(decided)) {
+            throw new Refusal("what the release would cut changed since the preview, from " + agreed.get() + " to "
+                    + decided + ": preview again, then release");
+        }
         if (!options.execute() || !options.stash() || plan.releasing().isEmpty()) {
             return run(umbrella, requests, options, stop, events, wiring, config, graph, plan);
         }
@@ -217,11 +244,12 @@ public final class Release {
                 // so a plan other than the one previewed is not cut: the operator previews it first.
                 config = ConfigLoader.load(umbrella);
                 graph = Graph.build(UmbrellaLayout.of(umbrella), config);
-                Plan previewed = plan;
+                Cuts previewed = Cuts.of(plan, config.tagPattern());
                 plan = Decider.decide(graph, config, requests, options.dependents(config));
-                if (!cuts(plan).equals(cuts(previewed))) {
-                    throw new Refusal("what the run repaired changed what it would cut, from " + cuts(previewed)
-                            + " to " + cuts(plan) + ": preview again, then release");
+                Cuts now = Cuts.of(plan, config.tagPattern());
+                if (!now.equals(previewed)) {
+                    throw new Refusal("what the run repaired changed what it would cut, from " + previewed
+                            + " to " + now + ": preview again, then release");
                 }
             }
         }
@@ -236,9 +264,14 @@ public final class Release {
     /**
      * What a run would release and what its gates say of it, for a person to read before releasing.
      *
+     * @param cuts     the tags the plan cuts: what a run is given to cut those and no other
      * @param verdicts empty when the plan releases nothing: a run then gates nothing either
      */
-    public record Preview(Plan plan, List<GateVerdict> verdicts) {
+    public record Preview(Plan plan, Cuts cuts, List<GateVerdict> verdicts) {
+
+        public Preview(Plan plan, String tagPattern, List<GateVerdict> verdicts) {
+            this(plan, Cuts.of(plan, tagPattern), verdicts);
+        }
 
         public Preview {
             verdicts = List.copyOf(verdicts);
@@ -263,12 +296,12 @@ public final class Release {
         Graph graph = Graph.build(UmbrellaLayout.of(umbrella), config);
         Plan plan = Decider.decide(graph, config, requests, options.dependents(config));
         if (plan.releasing().isEmpty()) {
-            return new Preview(plan, List.of());
+            return new Preview(plan, config.tagPattern(), List.of());
         }
         GateContext ctx = new GateContext(umbrella, graph, plan, config, new Runner(true, line -> {
         }), options.force());
-        return new Preview(plan, Gates.run(ctx, Gates.standard(config, wiring.targets().apply(config),
-                wiring.github().get(), wiring.repos(), options.stash())));
+        return new Preview(plan, config.tagPattern(), Gates.run(ctx, Gates.standard(config,
+                wiring.targets().apply(config), wiring.github().get(), wiring.repos(), options.stash())));
     }
 
     /**
@@ -289,11 +322,8 @@ public final class Release {
 
     private static Outcome stashing(Path umbrella, Options options, BooleanSupplier stop, Consumer<Event> events,
                                     Wiring wiring) {
-        if (StateFile.newest(umbrella).isEmpty()) {
-            throw new Refusal("nothing to resume: " + NO_STATE);
-        }
         // The same run sluice status shows.
-        Saved saved = state(umbrella, Optional.empty());
+        Saved saved = newest(umbrella).orElseThrow(() -> new Refusal("nothing to resume: " + NO_STATE));
         Path file = saved.file();
         ReleaseState state = saved.state();
         if (state.status() == ReleaseState.Status.DONE) {
@@ -335,13 +365,10 @@ public final class Release {
             Module module = graph.modules().stream().filter(m -> m.name().equals(entry.module())).findFirst()
                     .orElseThrow(() -> new Refusal(file + " names " + entry.module()
                             + ", which the umbrella no longer has"));
-            Entry next = entry;
-            String why = "resumed at " + entry.stage();
-            if (entry.stage() == Stage.FAILED) {
-                Version patch = entry.version().bump(Level.PATCH);
-                next = entry.replacedBy(patch);
-                why = "its target failed to build " + entry.version() + ", a final tag: its next patch";
-            }
+            Entry next = entry.resumed();
+            String why = entry.stage() == Stage.FAILED
+                    ? "its target failed to build " + entry.version() + ", a final tag: its next patch"
+                    : "resumed at " + entry.stage();
             entries.add(next);
             Version base = Tags.known(module, config.tagPattern()).stream().max(Version::compareTo)
                     .orElse(Version.ZERO);
@@ -384,13 +411,6 @@ public final class Release {
         try (Lock ignored = Lock.take(umbrella, runner::say)) {
             return syncPins(graph, runner, wiring);
         }
-    }
-
-    /** Each module a plan releases and the version it cuts, by name, for comparing two plans. */
-    private static Map<String, String> cuts(Plan plan) {
-        Map<String, String> cuts = new LinkedHashMap<>();
-        plan.releasing().forEach((module, version) -> cuts.put(module.name(), version.toString()));
-        return cuts;
     }
 
     /**
