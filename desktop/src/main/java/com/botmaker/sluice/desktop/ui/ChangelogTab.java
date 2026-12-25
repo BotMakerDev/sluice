@@ -4,11 +4,14 @@
 package com.botmaker.sluice.desktop.ui;
 
 import com.botmaker.sluice.Changelog;
+import com.botmaker.sluice.Refusal;
 import com.botmaker.sluice.desktop.model.ChangelogFile;
 import com.botmaker.sluice.desktop.model.Io;
 import com.botmaker.sluice.desktop.model.Umbrella;
 import com.botmaker.sluice.model.Module;
 import javafx.application.Platform;
+import javafx.beans.property.SimpleBooleanProperty;
+import javafx.beans.value.ObservableBooleanValue;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.control.Alert;
@@ -48,7 +51,16 @@ public final class ChangelogTab extends BorderPane {
     private final Button save = new Button("Save");
     private final Button commit = new Button("Save and commit");
 
+    private static final String BLOCKED = "A release is running: save once it has ended.";
+    private static final String CRLF = "\r\n";
+
     private Optional<ChangelogFile> shown = Optional.empty();
+    /** The shown file's text as the editor holds it, which drops carriage returns: any other text is an edit. */
+    private String unedited = "";
+    /** Set while a save writes, and while a reload reads: neither starts during the other or a second time. */
+    private boolean saving;
+    private boolean reading;
+    private ObservableBooleanValue blocked = new SimpleBooleanProperty();
     /** Set while the list goes back to the module whose edit was kept. */
     private boolean switching;
 
@@ -89,6 +101,7 @@ public final class ChangelogTab extends BorderPane {
         });
         modules.setPrefWidth(280);
 
+        editor.setId("changelog-editor");
         editor.getStyleClass().add("output-text");
         editor.textProperty().addListener((o, was, is) -> edited());
         for (TextArea side : new TextArea[] {commits, last}) {
@@ -107,7 +120,12 @@ public final class ChangelogTab extends BorderPane {
         body.setDividerPositions(0.6);
         body.setPadding(new Insets(10));
 
-        reload.setOnAction(e -> reload());
+        reload.setOnAction(e -> {
+            if (mayDiscard()) {
+                editor.setText(unedited);
+                reload();
+            }
+        });
         save.setOnAction(e -> save(false));
         commit.setOnAction(e -> save(true));
         status.getStyleClass().add("status-line");
@@ -127,7 +145,8 @@ public final class ChangelogTab extends BorderPane {
 
     /** Reads every module's changelog again; an edit not saved is kept only for the module on screen. */
     public void reload() {
-        reload.setDisable(true);
+        reading = true;
+        edited();
         String tagPattern = umbrella.config().tagPattern();
         Io.async(() -> {
             Map<String, ChangelogFile> files = new HashMap<>();
@@ -136,7 +155,8 @@ public final class ChangelogTab extends BorderPane {
             }
             return files;
         }).whenComplete((files, error) -> Platform.runLater(() -> {
-            reload.setDisable(false);
+            reading = false;
+            edited();
             if (error != null) {
                 status.setText(Io.message(error));
                 return;
@@ -151,8 +171,30 @@ public final class ChangelogTab extends BorderPane {
                 open(selected);
             }
             long noted = files.values().stream().filter(ChangelogFile::hasNotes).count();
-            status.setText(noted + " of " + files.size() + " modules have " + Changelog.UNRELEASED + " notes");
+            status.setText(blocked.get() ? BLOCKED : noted + " of " + files.size() + " modules have " + Changelog.UNRELEASED + " notes");
         }));
+    }
+
+    /** While {@code blocked} holds, nothing is saved or committed: a release writes and commits these files itself. */
+    public void setBlocked(ObservableBooleanValue blocked) {
+        this.blocked = blocked;
+        blocked.addListener((o, was, is) -> {
+            status.setText(is ? BLOCKED : "");
+            edited();
+        });
+        if (blocked.get()) {
+            status.setText(BLOCKED);
+        }
+        edited();
+    }
+
+    /** Asks whether the unsaved edit may go; true when there is none. */
+    public boolean mayDiscard() {
+        return !dirty() || discard(shown.get().module());
+    }
+
+    Button reloadButton() {
+        return reload;
     }
 
     void select(String module) {
@@ -180,6 +222,7 @@ public final class ChangelogTab extends BorderPane {
         if (shown.isEmpty()) {
             heading.setText(module == null ? "" : module.name());
             editor.clear();
+            unedited = "";
             commits.clear();
             last.clear();
             edited();
@@ -189,6 +232,7 @@ public final class ChangelogTab extends BorderPane {
         heading.setText(file.module().name() + "  ·  " + file.file().getFileName()
                 + file.newest().map(v -> "  ·  newest " + v.tag(umbrella.config().tagPattern())).orElse("  ·  never tagged"));
         editor.setText(file.text());
+        unedited = editor.getText();
         commits.setText(file.commits().isEmpty() ? "No commit since." : String.join("\n", file.commits()));
         last.setText(file.lastSection().orElse("No section for it."));
         edited();
@@ -205,13 +249,15 @@ public final class ChangelogTab extends BorderPane {
     }
 
     private boolean dirty() {
-        return shown.isPresent() && !shown.get().text().equals(editor.getText());
+        return shown.isPresent() && !unedited.equals(editor.getText());
     }
 
     private void edited() {
         boolean dirty = dirty();
-        save.setDisable(!dirty);
-        commit.setDisable(shown.isEmpty() || (!dirty && shown.get().text().isEmpty()));
+        boolean held = saving || reading || blocked.get();
+        reload.setDisable(saving || reading);
+        save.setDisable(held || !dirty);
+        commit.setDisable(held || shown.isEmpty() || (!dirty && shown.get().text().isEmpty()));
     }
 
     private void save(boolean andCommit) {
@@ -219,32 +265,44 @@ public final class ChangelogTab extends BorderPane {
             return;
         }
         ChangelogFile file = shown.get();
-        String text = editor.getText();
+        String typed = editor.getText();
+        String text = !dirty() ? file.text() : file.text().contains(CRLF) ? typed.replace("\n", CRLF) : typed;
         String message = file.module().name() + ": changelog";
-        save.setDisable(true);
-        commit.setDisable(true);
-        Io.run(() -> {
+        saving = true;
+        edited();
+        Io.async(() -> {
             file.save(text);
-            if (andCommit) {
-                file.commit(message);
-            }
-        }).whenComplete((done, error) -> Platform.runLater(() -> {
+            return andCommit ? commitProblem(file, message) : Optional.<String>empty();
+        }).whenComplete((uncommitted, error) -> Platform.runLater(() -> {
+            saving = false;
             if (error != null) {
                 status.setText(Io.message(error));
                 edited();
                 return;
             }
-            status.setText(andCommit ? "Saved and committed " + file.module().name() + "'s changelog."
-                    : "Saved " + file.module().name() + "'s changelog.");
+            String changelog = file.module().name() + "'s changelog";
+            status.setText(uncommitted.map(why -> "Saved " + changelog + ", not committed: " + why)
+                    .orElse((andCommit ? "Saved and committed " : "Saved ") + changelog + "."));
             ChangelogFile updated = new ChangelogFile(file.module(), file.file(), text, file.newest(),
                     file.commits(), file.lastSection());
             read.put(file.module().name(), updated);
             // The user may have picked another module while it saved: that one stays on screen.
             if (shown.isPresent() && shown.get().module().name().equals(file.module().name())) {
                 shown = Optional.of(updated);
+                unedited = typed;
             }
             modules.refresh();
             edited();
         }));
+    }
+
+    /** Commits the saved file; why it could not, else empty: the file is written either way. */
+    private static Optional<String> commitProblem(ChangelogFile file, String message) {
+        try {
+            file.commit(message);
+            return Optional.empty();
+        } catch (Refusal e) {
+            return Optional.of(e.getMessage());
+        }
     }
 }

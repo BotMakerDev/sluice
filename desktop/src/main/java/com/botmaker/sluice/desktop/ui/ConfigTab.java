@@ -16,6 +16,8 @@ import javafx.animation.PauseTransition;
 import javafx.application.Platform;
 import javafx.beans.property.ReadOnlyObjectProperty;
 import javafx.beans.property.ReadOnlyObjectWrapper;
+import javafx.beans.property.SimpleBooleanProperty;
+import javafx.beans.value.ObservableBooleanValue;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.Node;
@@ -60,6 +62,7 @@ public final class ConfigTab extends BorderPane {
     }
 
     static final String YAML = "YAML";
+    private static final String BLOCKED = "A release is running: save once it has ended.";
 
     private final Path root;
     private final ReadOnlyObjectWrapper<ConfigDocument> doc = new ReadOnlyObjectWrapper<>();
@@ -84,6 +87,7 @@ public final class ConfigTab extends BorderPane {
     private boolean syncingYaml;
     /** Set while a save writes: no second one starts. */
     private boolean saving;
+    private ObservableBooleanValue blocked = new SimpleBooleanProperty();
     private Section current;
 
     public ConfigTab(Umbrella umbrella) {
@@ -240,6 +244,19 @@ public final class ConfigTab extends BorderPane {
         doc.addListener((o, was, is) -> changed());
         changed();
         sectionList.getSelectionModel().selectFirst();
+    }
+
+    /** While {@code blocked} holds, nothing is saved or committed: a release reads and commits this umbrella. */
+    public void setBlocked(ObservableBooleanValue blocked) {
+        this.blocked = blocked;
+        blocked.addListener((o, was, is) -> {
+            status.setText(is ? BLOCKED : "");
+            buttons();
+        });
+        if (blocked.get()) {
+            status.setText(BLOCKED);
+        }
+        buttons();
     }
 
     /** Whether the text differs from the file as last read or saved. */
@@ -399,7 +416,7 @@ public final class ConfigTab extends BorderPane {
      */
     private void buttons() {
         boolean refused = graphView.flatMap(GraphView::refusal).isPresent();
-        save.setDisable(saving || !dirty() || !loaderProblems.isEmpty() || refused);
+        save.setDisable(saving || blocked.get() || !dirty() || !loaderProblems.isEmpty() || refused);
         revert.setDisable(saving);
     }
 
@@ -487,6 +504,11 @@ public final class ConfigTab extends BorderPane {
         dialog.getDialogPane().setContent(content);
         dialog.getDialogPane().getButtonTypes().setAll(ButtonType.CLOSE, commit);
         if (dialog.showAndWait().filter(commit::equals).isEmpty()) {
+            return;
+        }
+        if (blocked.get()) {
+            // The release began between Save and this answer.
+            status.setText("Saved, not committed: a release is running. Commit sluice.yml once it has ended.");
             return;
         }
         String words = message.getText().isBlank() ? "sluice.yml: configuration" : message.getText().strip();

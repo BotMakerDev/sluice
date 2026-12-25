@@ -3,6 +3,7 @@
 
 package com.botmaker.sluice.desktop.model;
 
+import com.botmaker.sluice.Refusal;
 import com.botmaker.sluice.desktop.Fixtures;
 import com.botmaker.sluice.testing.FixtureUmbrella;
 import org.junit.jupiter.api.Test;
@@ -13,6 +14,7 @@ import java.nio.file.Path;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ChangelogFileTest {
@@ -54,7 +56,23 @@ class ChangelogFileTest {
     }
 
     @Test
-    void saveAndCommitCommitsTheFileAlone() throws Exception {
+    void aSaveIsRefusedOnceTheFileIsNotTheOneRead() throws Exception {
+        FixtureUmbrella fixture = Fixtures.pinned(tmp).commit("a", "CHANGELOG.md", "# Changelog\n");
+        Umbrella umbrella = Fixtures.open(fixture);
+        ChangelogFile changed = ChangelogFile.read(umbrella.module("a").orElseThrow(), umbrella.config().tagPattern());
+        ChangelogFile created = ChangelogFile.read(umbrella.module("b").orElseThrow(), umbrella.config().tagPattern());
+        Files.writeString(changed.file(), "# Changelog\n\n## [1.0.1]\n");
+        Files.writeString(created.file(), "# Written since\n");
+
+        assertThrows(Refusal.class, () -> changed.save("# Mine\n"));
+        assertThrows(Refusal.class, () -> created.save("# Mine\n"));
+
+        assertEquals("# Changelog\n\n## [1.0.1]\n", Files.readString(changed.file()));
+        assertEquals("# Written since\n", Files.readString(created.file()));
+    }
+
+    @Test
+    void saveAndCommitCommitsTheFileAlone()throws Exception {
         FixtureUmbrella fixture = Fixtures.pinned(tmp);
         Umbrella umbrella = Fixtures.open(fixture);
         Files.writeString(fixture.dir("a").resolve("other.txt"), "not this\n");

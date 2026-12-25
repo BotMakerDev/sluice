@@ -38,12 +38,7 @@ public record ChangelogFile(Module module, Path file, String text, Optional<Vers
     public static ChangelogFile read(Module module, String tagPattern) {
         Path dir = module.dir().dir();
         Path file = dir.resolve(Changelog.FILE);
-        String text;
-        try {
-            text = Files.isRegularFile(file) ? Files.readString(file) : "";
-        } catch (IOException e) {
-            throw new Refusal(file + ": could not be read (" + e.getMessage() + ")");
-        }
+        String text = onDisk(file);
         Optional<Version> newest = Tags.known(module, tagPattern).stream().max(Version::compareTo);
         List<String> range = newest.map(v -> List.of("log", "--oneline", v.tag(tagPattern) + "..HEAD"))
                 .orElse(List.of("log", "--oneline"));
@@ -51,6 +46,14 @@ public record ChangelogFile(Module module, Path file, String text, Optional<Vers
         List<String> commits = log.ok() ? log.lines() : List.of("git log failed: " + log.out().strip());
         return new ChangelogFile(module, file, text, newest, commits,
                 newest.flatMap(v -> Changelog.section(text, v.toString())));
+    }
+
+    private static String onDisk(Path file) {
+        try {
+            return Files.isRegularFile(file) ? Files.readString(file) : "";
+        } catch (IOException e) {
+            throw new Refusal(file + ": could not be read (" + e.getMessage() + ")");
+        }
     }
 
     /** What {@code [Unreleased]} says; empty when the file has no such section. */
@@ -74,8 +77,16 @@ public record ChangelogFile(Module module, Path file, String text, Optional<Vers
         return commits.isEmpty() ? "nothing to say" : commits.size() + " commit(s), no notes";
     }
 
-    /** Writes {@code edited} over the file. */
+    /**
+     * Writes {@code edited} over the file.
+     *
+     * @throws Refusal when the file no longer says {@link #text}: a release or an editor wrote it since it was read
+     */
     public void save(String edited) {
+        if (!onDisk(file).equals(text)) {
+            throw new Refusal(file + " changed on disk since it was read: nothing was written. Copy what you need of "
+                    + "your edit, then Reload: it reads the file again and drops the edit.");
+        }
         try {
             Files.writeString(file, edited);
         } catch (IOException e) {

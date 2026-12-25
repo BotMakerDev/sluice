@@ -13,6 +13,7 @@ import com.botmaker.sluice.execute.Event;
 import com.botmaker.sluice.execute.Release;
 import com.botmaker.sluice.execute.ReleaseState;
 import com.botmaker.sluice.gate.GateVerdict;
+import javafx.scene.control.TextField;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -25,6 +26,7 @@ import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
@@ -46,7 +48,7 @@ class ReleaseTabTest extends FxHeadless {
         final List<ReleaseSpec> previewed = new ArrayList<>();
         List<GateVerdict> verdicts = List.of(new GateVerdict("clean", GateVerdict.Status.OK, "every tree clean", ""));
         Optional<ReleaseState> resumable = Optional.empty();
-        /** A preview answers only once this is down: a test holds it to act while it runs. */
+        /** A preview or a run answers only once this is down: a test holds it to act while it runs. */
         CountDownLatch hold = new CountDownLatch(0);
 
         @Override
@@ -65,7 +67,12 @@ class ReleaseTabTest extends FxHeadless {
 
         @Override
         public Release.Outcome run(Path root, ReleaseSpec spec, BooleanSupplier stop, Consumer<Event> events) {
-            throw new AssertionError("no run in this test");
+            try {
+                hold.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return new Release.Outcome(Release.Status.DONE, Optional.empty(), Optional.empty());
         }
 
         @Override
@@ -123,7 +130,26 @@ class ReleaseTabTest extends FxHeadless {
     }
 
     @Test
-    void changingAFlagAfterThePreviewDisarmsExecute() throws TimeoutException {
+    void theRunIsToldFromItsStartToItsEnd() throws TimeoutException {
+        previewAllPatch();
+        assertFalse(tab.releasing().get());
+        backend.hold = new CountDownLatch(1);
+        AtomicReference<Boolean> atEnd = new AtomicReference<>();
+        interact(() -> tab.setOnEnded(() -> atEnd.set(tab.releasing().get())));
+
+        later(() -> tab.executeButton().fire());
+        waitFor(() -> lookup(".dialog-pane .text-field").tryQuery().isPresent());
+        interact(() -> lookup(".dialog-pane .text-field").queryAs(TextField.class).setText(ReleaseConfirm.WORD));
+        interact(() -> lookup("Cut the release").queryButton().fire());
+        waitFor(() -> tab.releasing().get());
+
+        backend.hold.countDown();
+        waitFor(() -> atEnd.get() != null);
+        assertFalse(atEnd.get(), "the tabs reload once nothing is blocked");
+    }
+
+    @Test
+    void changingAFlagAfterThePreviewDisarmsExecute()throws TimeoutException {
         previewAllPatch();
 
         interact(() -> tab.level().setValue(Level.MINOR));

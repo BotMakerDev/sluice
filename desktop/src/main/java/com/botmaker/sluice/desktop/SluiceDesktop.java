@@ -22,6 +22,7 @@ import javafx.application.Application;
 import javafx.application.Platform;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
+import javafx.scene.Node;
 import javafx.scene.Scene;
 import javafx.scene.control.Alert;
 import javafx.scene.control.Button;
@@ -41,6 +42,7 @@ import java.io.InputStream;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 /**
  * The window: a start screen until an umbrella is open, then its Modules, Release, Releases, Changelog and Config
@@ -52,7 +54,7 @@ public final class SluiceDesktop extends Application {
     private static final String TITLE = "sluice";
     private static final List<Integer> ICON_SIZES = List.of(16, 32, 64, 128, 256);
 
-    private final Prefs prefs = Prefs.user();
+    private final Prefs prefs;
     private final BorderPane root = new BorderPane();
     private final Label umbrellaPath = new Label("no umbrella open");
     private final Label message = new Label();
@@ -60,10 +62,19 @@ public final class SluiceDesktop extends Application {
     private Stage stage;
     private StartPane start;
     private ReleaseTab release;
+    private LazyTab<ChangelogTab> changelog;
     private LazyTab<ConfigTab> config;
     private boolean closeWhenEnded;
     /** A check or an update is under way: no release starts and the window stays open until it ends. */
     private boolean updating;
+
+    public SluiceDesktop() {
+        this(Prefs.user());
+    }
+
+    SluiceDesktop(Prefs prefs) {
+        this.prefs = prefs;
+    }
 
     @Override
     public void start(Stage stage) {
@@ -123,7 +134,7 @@ public final class SluiceDesktop extends Application {
             } else if (release != null && release.running()) {
                 e.consume();
                 askToClose();
-            } else if (!configMayGo()) {
+            } else if (!editsMayGo()) {
                 e.consume();
             }
         });
@@ -143,9 +154,12 @@ public final class SluiceDesktop extends Application {
             message.setText("A release is running: it stays open until it ends.");
             return;
         }
-        if (!configMayGo()) {
+        if (!editsMayGo()) {
             return;
         }
+        // The tabs leave the screen for good: an edit let go here is not asked about again.
+        changelog = null;
+        config = null;
         root.setCenter(start);
         openOther.setVisible(false);
     }
@@ -176,8 +190,16 @@ public final class SluiceDesktop extends Application {
             tabs.getSelectionModel().select(releaseTab);
             release.resumeNewest();
         }));
-        LazyTab<ChangelogTab> changelog = new LazyTab<>("Changelog", () -> new ChangelogTab(umbrella));
-        config = new LazyTab<>("Config", () -> new ConfigTab(umbrella));
+        changelog = new LazyTab<>("Changelog", () -> {
+            ChangelogTab tab = new ChangelogTab(umbrella);
+            tab.setBlocked(release.releasing());
+            return tab;
+        });
+        config = new LazyTab<>("Config", () -> {
+            ConfigTab tab = new ConfigTab(umbrella);
+            tab.setBlocked(release.releasing());
+            return tab;
+        });
         release.setOnEnded(() -> {
             // A run moves versions, pins and changelogs: every tab that shows them reads the umbrella again.
             modules.refresh();
@@ -203,24 +225,28 @@ public final class SluiceDesktop extends Application {
         stage.setTitle(TITLE + " — " + umbrella.name());
     }
 
-    private void askToClose() {
+    void askToClose() {
         Alert alert = Themed.dialog(new Alert(Alert.AlertType.CONFIRMATION,
                 "A release is running. Stop it after the step it is on, and close once it has stopped? "
                         + "Resume goes on from there.", ButtonType.CANCEL, ButtonType.OK), stage);
         alert.setHeaderText("Stop the release and close");
-        // The window closes by itself once the run ends, with no close request: the edit is asked about now.
-        if (alert.showAndWait().filter(ButtonType.OK::equals).isPresent() && configMayGo()) {
+        // The window closes by itself once the run ends, with no close request: the edits are asked about now.
+        if (alert.showAndWait().filter(ButtonType.OK::equals).isPresent() && editsMayGo()) {
             closeWhenEnded = true;
             release.stop();
             message.setText("Stopping the release; the window closes when it has.");
         }
     }
 
-    /** Whether the Config tab has no unsaved edit, or the user lets it go. */
-    private boolean configMayGo() {
+    /** Whether neither the Changelog nor the Config tab has an unsaved edit, or the user lets each go. */
+    private boolean editsMayGo() {
+        return mayGo(changelog, ChangelogTab::mayDiscard) && mayGo(config, ConfigTab::mayDiscard);
+    }
+
+    private static <T extends Node> boolean mayGo(LazyTab<T> tab, Predicate<T> mayDiscard) {
         boolean[] may = {true};
-        if (config != null) {
-            config.ifBuilt(tab -> may[0] = tab.mayDiscard());
+        if (tab != null) {
+            tab.ifBuilt(content -> may[0] = mayDiscard.test(content));
         }
         return may[0];
     }

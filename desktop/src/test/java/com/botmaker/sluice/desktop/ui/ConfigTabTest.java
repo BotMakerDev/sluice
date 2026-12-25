@@ -5,19 +5,17 @@ package com.botmaker.sluice.desktop.ui;
 
 import com.botmaker.sluice.desktop.Fixtures;
 import com.botmaker.sluice.testing.FixtureUmbrella;
+import javafx.beans.property.BooleanProperty;
+import javafx.beans.property.SimpleBooleanProperty;
 import javafx.event.ActionEvent;
 import javafx.scene.control.ComboBox;
 import javafx.scene.control.TextField;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import org.testfx.util.WaitForAsyncUtils;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
-import java.util.function.BooleanSupplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -139,12 +137,18 @@ class ConfigTabTest extends FxHeadless {
         assertTrue(tab.dirty());
     }
 
-    private static void waitFor(BooleanSupplier condition) {
-        try {
-            WaitForAsyncUtils.waitFor(15, TimeUnit.SECONDS, condition::getAsBoolean);
-        } catch (TimeoutException e) {
-            throw new AssertionError("timed out", e);
-        }
-        WaitForAsyncUtils.waitForFxEvents();
+    @Test
+    void nothingIsSavedWhileAReleaseRuns() {
+        BooleanProperty releasing = new SimpleBooleanProperty(true);
+        interact(() -> tab.setBlocked(releasing));
+        interact(() -> {
+            tab.select(ConfigTab.YAML);
+            tab.yamlArea().setText(YAML.replace("main", "release"));
+        });
+        waitFor(() -> tab.graphView().isPresent());
+        assertTrue(tab.saveButton().isDisabled());
+
+        interact(() -> releasing.set(false));
+        assertFalse(tab.saveButton().isDisabled());
     }
 }

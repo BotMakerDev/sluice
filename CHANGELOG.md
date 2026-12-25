@@ -7,6 +7,12 @@ All notable changes to this project are documented here, in the format of
 
 ### Fixed
 
+- **sluice-desktop asks before it drops unsaved changelog notes**: on closing the window, on *Open…*, on stopping a
+  release to close, and on the Changelog tab's *Reload*, which now reads the module on screen again too.
+- **The Changelog tab saves only over the file it read.** A changelog a release or an editor has changed since is left
+  as it is, and the tab says so. Notes saved whose commit failed count as saved and can be committed again. A file with
+  Windows line ends no longer looks edited once opened, and keeps them when saved.
+- **Nothing is saved or committed from the Changelog and Config tabs while a release runs** in the window.
 - **Releasing a parent pom no longer stops the run.** `versions:set` on a module other repositories name as their
   `<parent>` rewrote that line in their poms too; since 0.9.1 the run took it for somebody's edit and stopped at the
   first of them ("edited during the run"). The goal now changes only the released module's own files.

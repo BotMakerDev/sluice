@@ -25,6 +25,8 @@ import javafx.animation.Animation;
 import javafx.animation.KeyFrame;
 import javafx.animation.Timeline;
 import javafx.application.Platform;
+import javafx.beans.property.ReadOnlyBooleanProperty;
+import javafx.beans.property.ReadOnlyBooleanWrapper;
 import javafx.beans.property.SimpleStringProperty;
 import javafx.beans.property.StringProperty;
 import javafx.geometry.Insets;
@@ -114,6 +116,7 @@ public final class ReleaseTab extends BorderPane {
      */
     private boolean droppedRunning;
     private ReleaseWatch watch;
+    private final ReadOnlyBooleanWrapper releasing = new ReadOnlyBooleanWrapper();
     private final AtomicBoolean stopAsked = new AtomicBoolean();
     private Optional<ReleaseState> resumable = Optional.empty();
     private Runnable onEnded = () -> {
@@ -267,6 +270,11 @@ public final class ReleaseTab extends BorderPane {
 
     public boolean running() {
         return watch != null && watch.running();
+    }
+
+    /** True from a run's start until its end is shown; it changes on the FX thread, before {@link #setOnEnded}'s. */
+    public ReadOnlyBooleanProperty releasing() {
+        return releasing.getReadOnlyProperty();
     }
 
     /** While this says so, no release or resume starts: an update may be replacing the files it would run on. */
@@ -529,6 +537,7 @@ public final class ReleaseTab extends BorderPane {
         output.clear();
         ReleaseWatch started = new ReleaseWatch(umbrella.config().tagPattern(), Instant.now());
         watch = started;
+        releasing.set(true);
         board.setVisible(true);
         board.setManaged(true);
         status.setText("Running…");
@@ -600,6 +609,7 @@ public final class ReleaseTab extends BorderPane {
             }
         }
         refreshResumable();
+        releasing.set(false);
         onEnded.run();
     }
 
