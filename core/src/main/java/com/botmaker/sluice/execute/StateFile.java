@@ -19,9 +19,11 @@ import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -92,7 +94,9 @@ final class StateFile {
                 .map(e -> "    {\"module\": " + Json.quote(e.module()) + ", \"version\": "
                         + Json.quote(e.version().toString()) + ", \"stage\": " + Json.quote(e.stage().name())
                         + ", \"detail\": " + Json.quote(e.detail()) + (e.steps() == 0 ? "" : ", \"steps\": " + e.steps())
-                        + "}")
+                        + e.commit().map(hash -> ", \"commit\": " + Json.quote(hash)).orElse("")
+                        + (e.files().isEmpty() ? "" : e.files().stream().map(Json::quote)
+                        .collect(Collectors.joining(", ", ", \"files\": [", "]"))) + "}")
                 .collect(Collectors.joining(",\n"));
         return "{\n  \"status\": " + Json.quote(state.status().name()) + ",\n  \"modules\": [\n" + modules
                 + "\n  ]\n}\n";
@@ -114,7 +118,10 @@ final class StateFile {
                         Version.parse(text(entry, "version"))
                                 .orElseThrow(() -> new IllegalArgumentException("a version that is not x.y.z")),
                         Stage.valueOf(text(entry, "stage")), text(entry, "detail"),
-                        entry.get("steps") instanceof Number steps ? steps.intValue() : 0));
+                        entry.get("steps") instanceof Number steps ? steps.intValue() : 0,
+                        Optional.ofNullable(entry.get("commit")).map(Object::toString),
+                        entry.get("files") instanceof List<?> files ? files.stream().map(Object::toString)
+                                .collect(Collectors.toCollection(LinkedHashSet::new)) : Set.of()));
             }
             return new ReleaseState(Status.valueOf(text(map, "status")), entries);
         } catch (IOException e) {

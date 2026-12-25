@@ -29,6 +29,11 @@ final class StepRunner {
         this.steps = config.steps().stream().map(CommandStep::new).map(Step.class::cast).toList();
     }
 
+    /** Whether {@code module}'s release has a step at {@code at}. */
+    boolean any(StepPoint at, Module module) {
+        return steps.stream().anyMatch(step -> step.at() == at && step.runsIn(module));
+    }
+
     /** Runs every step of {@code at} in {@code module}'s release; a step that fails stops the release. */
     void run(StepPoint at, Module module, Map<String, String> facts, Runner runner) {
         run(at, module, facts, runner, 0, done -> { });

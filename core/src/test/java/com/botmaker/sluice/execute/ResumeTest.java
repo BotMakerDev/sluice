@@ -3,7 +3,10 @@
 
 package com.botmaker.sluice.execute;
 
+import com.botmaker.sluice.PinMoves.Goals;
+import com.botmaker.sluice.Refusal;
 import com.botmaker.sluice.Version;
+import com.botmaker.sluice.decide.Requests;
 import com.botmaker.sluice.execute.Release.Outcome;
 import com.botmaker.sluice.execute.Release.Status;
 import com.botmaker.sluice.execute.Release.Wiring;
@@ -17,12 +20,17 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static com.botmaker.sluice.execute.ReleaseFixture.EXECUTE;
 import static com.botmaker.sluice.execute.ReleaseFixture.PREVIEW;
@@ -44,6 +52,7 @@ import static com.botmaker.sluice.testing.PlainUmbrella.dep;
 import static com.botmaker.sluice.testing.PlainUmbrella.pom;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ResumeTest {
@@ -225,6 +234,259 @@ class ResumeTest {
                 String.join("\n", resumed));
     }
 
+    /** The run changed no file of {@code b} before it stopped, so an edit there is somebody's work. */
+    @Test
+    @Tag("slow")
+    void aResumeRefusesAnEditMadeAfterAStopThatChangedNoFile() {
+        FixtureUmbrella umbrella = pinned(tmp);
+        Path edited = umbrella.dir("b").resolve("src/B.java");
+        Wiring wiring = stoppedOnAStalePin(umbrella);
+        write(edited, "class B { int half; }\n");
+        List<String> refused = lines();
+
+        assertEquals(Status.REFUSED, resume(umbrella, wiring, refused).status(), String.join("\n", refused));
+
+        assertTrue(String.join("\n", refused).contains("src/B.java"), String.join("\n", refused));
+        assertFalse(tags(umbrella, "b").contains("v0.1.1"));
+        assertEquals("class B { int half; }\n", read(edited));
+    }
+
+    @Test
+    @Tag("slow")
+    void aRunKilledAfterItMovedThePinsResumesItsOwnEditsOnly() {
+        FixtureUmbrella umbrella = pinned(tmp);
+        Path edited = umbrella.dir("b").resolve("src/B.java");
+        List<String> lines = lines();
+        assertThrows(Killed.class, () -> run(umbrella, EXECUTE, failingAfter("b", "set-property", 1, new Killed()),
+                lines, "a", "b"));
+        assertTrue(read(umbrella.dir("b").resolve("pom.xml")).contains("<a.version>v1.0.1</a.version>"),
+                "the kill leaves the moved pins uncommitted");
+        write(edited, "class B { int half; }\n");
+        List<String> resumed = lines();
+
+        assertEquals(Status.DONE, resume(umbrella, served(), resumed).status(), String.join("\n", resumed));
+
+        String released = show(umbrella, "b", "v0.1.1", "pom.xml");
+        assertTrue(released.contains("<version>0.1.1</version>")
+                && released.contains("<a.version>v1.0.1</a.version>"), released);
+        assertEquals("class B {}", show(umbrella, "b", "v0.1.1", "src/B.java").strip());
+        assertEquals("class B { int half; }\n", read(edited));
+    }
+
+    @Test
+    @Tag("slow")
+    void aRunKilledInItsSnapshotCommitResumesItsOwnEditsOnly() {
+        FixtureUmbrella umbrella = pinned(tmp);
+        Path edited = umbrella.dir("b").resolve("src/B.java");
+        // The second "set" of b is its next snapshot; the first, its release version.
+        assertThrows(Killed.class, () -> run(umbrella, EXECUTE, failingAfter("b", "set", 2, new Killed()), lines(),
+                "a", "b"));
+        assertTrue(read(umbrella.dir("b").resolve("pom.xml")).contains("<version>0.1.2-SNAPSHOT</version>"),
+                "the kill leaves the next snapshot uncommitted");
+        write(edited, "class B { int half; }\n");
+        List<String> resumed = lines();
+
+        assertEquals(Status.DONE, resume(umbrella, served(), resumed).status(), String.join("\n", resumed));
+
+        assertTrue(show(umbrella, "b", "origin/main", "pom.xml").contains("<version>0.1.2-SNAPSHOT</version>"));
+        assertEquals("class B {}", show(umbrella, "b", "origin/main", "src/B.java").strip());
+        assertEquals("class B { int half; }\n", read(edited));
+    }
+
+    @Test
+    @Tag("slow")
+    void aResumeAddsTheChangelogItsStoppedRunCreatedAndNoOtherNewFile() {
+        // b changed nothing of its own, so the release writes its notes, in a changelog it has to create.
+        String bReleased = "  <properties><a.version>v1.0.0</a.version></properties>\n" + dep("a", "${a.version}");
+        FixtureUmbrella umbrella = FixtureUmbrella.create(tmp)
+                .module("a", pom("a", "1.0.1-SNAPSHOT", "")).tag("a", "v1.0.0")
+                .commit("a", "src/A.java", "class A {}\n")
+                .commit("a", "CHANGELOG.md", "# Changelog\n\n## [Unreleased]\n\n### Fixed\n\n- A thing.\n").push("a")
+                .module("b", pom("b", "0.1.0", bReleased)).tag("b", "v0.1.0")
+                .commit("b", "pom.xml", pom("b", "0.1.1-SNAPSHOT", bReleased.replace("v1.0.0", "1.0.1-SNAPSHOT")))
+                .push("b");
+        config(umbrella, "changelog: {pins: true}\n");
+        List<String> lines = lines();
+        assertEquals(Status.STOPPED, run(umbrella, EXECUTE, failingAfter("b", "set", 1,
+                new Refusal("the pin did not move")), lines, "a", "b").status(), String.join("\n", lines));
+        assertTrue(Files.exists(umbrella.dir("b").resolve("CHANGELOG.md")), "made before the pins move");
+        write(umbrella.dir("b").resolve("notes.txt"), "mine\n");
+        List<String> resumed = lines();
+
+        assertEquals(Status.DONE, resume(umbrella, served(), resumed).status(), String.join("\n", resumed));
+
+        List<String> released = files(umbrella, "b", "v0.1.1");
+        assertTrue(released.contains("CHANGELOG.md"), released.toString());
+        assertFalse(released.contains("notes.txt"), released.toString());
+    }
+
+    /** An edit the first run left out of its commit is left out by the resume too. */
+    @Test
+    @Tag("slow")
+    void aResumeLeavesOutAnEditItsStoppedRunLeftOut() {
+        FixtureUmbrella umbrella = pinned(tmp);
+        Path edited = umbrella.dir("b").resolve("src/B.java");
+        Wiring failing = failingAfter("b", "set", 1, new Refusal("the pin did not move"));
+        Wiring editing = new Wiring(failing.targets(), failing.github(), failing.sleeper(), failing.goals(),
+                failing.clock(), failing.fetch(), targets -> (module, pins, graph) -> {
+            if (module.name().equals("b")) {
+                write(edited, "class B { int half; }\n");
+            }
+            return Optional.empty();
+        }, failing.repos());
+        List<String> lines = lines();
+        assertEquals(Status.STOPPED, run(umbrella, EXECUTE, editing, lines, "a", "b").status(),
+                String.join("\n", lines));
+        List<String> resumed = lines();
+
+        assertEquals(Status.DONE, resume(umbrella, served(), resumed).status(), String.join("\n", resumed));
+
+        assertEquals("class B {}", show(umbrella, "b", "v0.1.1", "src/B.java").strip());
+        assertEquals("class B { int half; }\n", read(edited));
+    }
+
+    @Test
+    @Tag("slow")
+    void aResumeTagsTheReleaseCommitNotACommitMadeAfterTheStop() {
+        FixtureUmbrella umbrella = pinned(tmp);
+        stoppedOnceAt(umbrella, Stage.RELEASE_COMMITTED);
+        String release = head(umbrella, "b");
+        umbrella.commit("b", "src/Later.java", "class Later {}\n");
+        List<String> resumed = lines();
+
+        assertEquals(Status.DONE, resume(umbrella, served(), resumed).status(), String.join("\n", resumed));
+
+        assertEquals(release, FixtureUmbrella.git(umbrella.dir("b"), "rev-parse", "v0.1.1^{commit}").out().strip());
+        assertTrue(files(umbrella, "b", "origin/main").contains("src/Later.java"));
+    }
+
+    @Test
+    @Tag("slow")
+    void aResumeRefusesAReleaseCommitThatLeftTheBranch() {
+        FixtureUmbrella umbrella = pinned(tmp);
+        stoppedOnceAt(umbrella, Stage.RELEASE_COMMITTED);
+        FixtureUmbrella.git(umbrella.dir("b"), "reset", "-q", "--hard", "HEAD~1");
+        List<String> resumed = lines();
+
+        assertEquals(Status.STOPPED, resume(umbrella, served(), resumed).status(), String.join("\n", resumed));
+
+        assertTrue(String.join("\n", resumed).contains("is not on main"), String.join("\n", resumed));
+        assertFalse(tags(umbrella, "b").contains("v0.1.1"));
+    }
+
+    @Test
+    @Tag("slow")
+    void anEditMadeAfterAStopBeforeTheSnapshotStaysOutOfIt() {
+        FixtureUmbrella umbrella = pinned(tmp);
+        Path edited = umbrella.dir("b").resolve("src/B.java");
+        stoppedOnceAt(umbrella, Stage.PUBLISHED);
+        write(edited, "class B { int half; }\n");
+        List<String> resumed = lines();
+
+        assertEquals(Status.DONE, resume(umbrella, served(), resumed).status(), String.join("\n", resumed));
+
+        assertEquals("class B {}", show(umbrella, "b", "origin/main", "src/B.java").strip());
+        assertEquals("class B { int half; }\n", read(edited));
+    }
+
+    /** A state that names no release commit, as an older sluice wrote it. */
+    @Test
+    @Tag("slow")
+    void aStateWithoutItsReleaseCommitGoesOnFromTheTagAPersonMade() {
+        FixtureUmbrella umbrella = pinned(tmp);
+        Path file = stoppedOnceAt(umbrella, Stage.RELEASE_COMMITTED);
+        ReleaseState state = StateFile.read(file);
+        StateFile.write(file, new ReleaseState(state.status(), state.modules().stream()
+                .map(entry -> entry.released(Optional.empty())).toList()));
+        List<String> refused = lines();
+        assertEquals(Status.STOPPED, resume(umbrella, served(), refused).status(), String.join("\n", refused));
+        assertFalse(tags(umbrella, "b").contains("v0.1.1"));
+
+        FixtureUmbrella.git(umbrella.dir("b"), "tag", "-a", "v0.1.1", "-m", "by hand");
+        List<String> resumed = lines();
+
+        assertEquals(Status.DONE, resume(umbrella, served(), resumed).status(), String.join("\n", resumed));
+    }
+
+    /** A step may write any file, so one changed and not recorded may be its work or somebody's: nobody guesses. */
+    @Test
+    @Tag("slow")
+    void aResumeOfACommitWithStepsRefusesAChangeItDidNotRecord() {
+        FixtureUmbrella umbrella = pinned(tmp);
+        Path edited = umbrella.dir("b").resolve("src/B.java");
+        Path record = tmp.resolve("record");
+        config(umbrella, "steps:\n  - {at: before-release-commit, modules: [b], run: "
+                + yamlList(probe(record, 3)) + "}\n");
+        List<String> lines = lines();
+        assertEquals(Status.STOPPED, run(umbrella, EXECUTE, served(), lines, "a", "b").status(),
+                String.join("\n", lines));
+        write(edited, "class B { int half; }\n");
+        config(umbrella, "steps:\n  - {at: before-release-commit, modules: [b], run: "
+                + yamlList(probe(record, 0)) + "}\n");
+        List<String> refused = lines();
+
+        assertEquals(Status.STOPPED, resume(umbrella, served(), refused).status(), String.join("\n", refused));
+
+        assertTrue(refused.stream().anyMatch(line -> line.startsWith("stopped at b") && line.contains("src/B.java")),
+                String.join("\n", refused));
+        assertFalse(tags(umbrella, "b").contains("v0.1.1"));
+
+        FixtureUmbrella.git(umbrella.dir("b"), "checkout", "-q", "--", "src/B.java");
+        List<String> resumed = lines();
+        assertEquals(Status.DONE, resume(umbrella, served(), resumed).status(), String.join("\n", resumed));
+    }
+
+    /**
+     * Runs {@code a} and {@code b}, the operator stopping it once {@code b} has reached {@code stage}; the state it
+     * left.
+     */
+    private static Path stoppedOnceAt(FixtureUmbrella umbrella, Stage stage) {
+        AtomicBoolean stop = new AtomicBoolean();
+        Outcome stopped = Release.run(umbrella.root(), Requests.parse(List.of("a", "b"), Optional.empty()), EXECUTE,
+                stop::get, event -> {
+                    if (event instanceof Event.Reached reached && reached.module().name().equals("b")
+                            && reached.stage() == stage) {
+                        stop.set(true);
+                    }
+                }, wiring(served()));
+        assertEquals(Status.STOPPED, stopped.status());
+        Path state = stopped.state().orElseThrow();
+        assertEquals(stage, StateFile.read(state).entry("b").orElseThrow().stage());
+        return state;
+    }
+
+    /** What ends a run with no word: nothing of it catches this, as nothing does a kill. */
+    private static final class Killed extends RuntimeException {
+    }
+
+    /** A run whose {@code nth} {@code goal} on {@code module}'s pom does its work, then throws {@code failure}. */
+    private static Wiring failingAfter(String module, String goal, int nth, RuntimeException failure) {
+        Wiring wiring = wiring(served());
+        AtomicInteger ran = new AtomicInteger();
+        return new Wiring(wiring.targets(), wiring.github(), wiring.sleeper(), runner -> {
+            Goals goals = wiring.goals().apply(runner);
+            return (pom, name, properties) -> {
+                goals.run(pom, name, properties);
+                if (name.equals(goal) && pom.toAbsolutePath().getParent().endsWith(module)
+                        && ran.incrementAndGet() == nth) {
+                    throw failure;
+                }
+            };
+        }, wiring.clock(), wiring.fetch(), wiring.atPins(), wiring.repos());
+    }
+
+    private static List<String> files(FixtureUmbrella umbrella, String path, String ref) {
+        return FixtureUmbrella.git(umbrella.dir(path), "ls-tree", "-r", "--name-only", ref).lines();
+    }
+
+    private static void write(Path file, String text) {
+        try {
+            Files.writeString(file, text);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
     /**
      * A run of {@code a} and {@code b} stopped on {@code b} before its release commit: {@code b} pins the snapshot
      * {@code a} left, so its CI, which builds {@code a}'s branch, fails until the pin follows.
@@ -266,6 +528,18 @@ class ResumeTest {
         Path file = tmp.resolve("s.json");
         ReleaseState state = new ReleaseState(ReleaseState.Status.STOPPED, List.of(new ReleaseState.Entry("a",
                 Version.parse("1.0.0").orElseThrow(), Stage.FAILED, "bad \u0085 \u009b \u0001 output")));
+
+        StateFile.write(file, state);
+
+        assertEquals(state, StateFile.read(file));
+    }
+
+    @Test
+    void stateOfACommitUnderWayReadsBack() {
+        Path file = tmp.resolve("s.json");
+        ReleaseState state = new ReleaseState(ReleaseState.Status.RUNNING, List.of(new ReleaseState.Entry("a",
+                Version.parse("1.0.0").orElseThrow(), Stage.SNAPSHOT_COMMITTING, "", 2, Optional.of("0123abc"),
+                Set.of("pom.xml", "with \"quotes\".txt"))));
 
         StateFile.write(file, state);
 

@@ -10,6 +10,17 @@ All notable changes to this project are documented here, in the format of
 - **Releasing a parent pom no longer stops the run.** `versions:set` on a module other repositories name as their
   `<parent>` rewrote that line in their poms too; since 0.9.1 the run took it for somebody's edit and stopped at the
   first of them ("edited during the run"). The goal now changes only the released module's own files.
+- **`sluice resume` commits only what the release itself changed.** The state file now says when a module's commit is
+  under way (stages `COMMITTING` and `SNAPSHOT_COMMITTING`) and which files it has changed or created. A module the run
+  stopped at before it changed any file must be clean, whatever stopped it. A run killed inside a commit goes on with
+  its own changes, and an edit made elsewhere in the module since is left out and named; in a module with
+  `before-release-commit` steps, which may write any file, it is refused instead. A changelog or another file the
+  stopped run recorded as created is in the commit.
+- **`sluice resume` tags the release commit itself**, recorded in the state file, so a commit made after the stop is
+  not under the tag. It refuses when that commit is no longer on the release branch.
+- A state file written by an older sluice that stopped inside a release commit reads as not started: commit, stash or
+  undo that module's changes before `sluice resume`. One stopped between its release commit and its tag names no
+  commit: tag it by hand, then `sluice resume`.
 
 ## [0.9.1] — 2026-12-22
 

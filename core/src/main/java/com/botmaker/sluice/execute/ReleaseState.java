@@ -5,8 +5,11 @@ package com.botmaker.sluice.execute;
 
 import com.botmaker.sluice.Version;
 
+import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * What a run has done, as its state file records it.
@@ -35,30 +38,45 @@ public record ReleaseState(Status status, List<Entry> modules) {
      * @param module its path in the umbrella
      * @param detail why it stopped there, when it did
      * @param steps  how many of its {@code after-tag} steps are done, so a resume runs none twice
+     * @param commit its release commit's hash, once made: what the tag goes on
+     * @param files  the files the commit under way has changed or created so far, named from the module's directory:
+     *               what a resume takes for the run's own
      */
-    public record Entry(String module, Version version, Stage stage, String detail, int steps) {
+    public record Entry(String module, Version version, Stage stage, String detail, int steps,
+                        Optional<String> commit, Set<String> files) {
 
-        public Entry(String module, Version version, Stage stage, String detail) {
-            this(module, version, stage, detail, 0);
+        public Entry {
+            files = Collections.unmodifiableSet(new LinkedHashSet<>(files));
         }
 
-        /** How the detail of a stop begins when somebody's edit caused it, before the run changed any file. */
-        static final String EDITED = "edited during the run: ";
+        public Entry(String module, Version version, Stage stage, String detail) {
+            this(module, version, stage, detail, 0, Optional.empty(), Set.of());
+        }
 
-        /**
-         * Whether the run stopped inside this module's step, so its tree may hold that step half done, uncommitted.
-         * An edit of somebody else's found before the step began ({@link #EDITED}) is not the run's own work.
-         */
+        /** Whether the run stopped inside one of this module's commits, so its tree may hold that work uncommitted. */
         boolean halfDone() {
-            return !detail.isEmpty() && !detail.startsWith(EDITED);
+            return stage == Stage.COMMITTING || stage == Stage.SNAPSHOT_COMMITTING;
+        }
+
+        /** Whether its release commit is still to be made. */
+        boolean uncommitted() {
+            return stage.compareTo(Stage.RELEASE_COMMITTED) < 0;
         }
 
         Entry at(Stage next, String why) {
-            return new Entry(module, version, next, why, steps);
+            return new Entry(module, version, next, why, steps, commit, files);
         }
 
         Entry stepsDone(int done) {
-            return new Entry(module, version, stage, detail, done);
+            return new Entry(module, version, stage, detail, done, commit, files);
+        }
+
+        Entry released(Optional<String> hash) {
+            return new Entry(module, version, stage, detail, steps, hash, files);
+        }
+
+        Entry holding(Set<String> changed) {
+            return new Entry(module, version, stage, detail, steps, commit, changed);
         }
     }
 

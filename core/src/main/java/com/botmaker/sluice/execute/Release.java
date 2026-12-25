@@ -285,7 +285,7 @@ public final class Release {
         }
         // Only a module the stopped run never touched: one it stopped in may hold its own half step uncommitted.
         Set<String> untouched = state.modules().stream()
-                .filter(entry -> entry.stage() == Stage.DECIDED && !entry.halfDone())
+                .filter(entry -> entry.stage() == Stage.DECIDED)
                 .map(Entry::module).collect(Collectors.toSet());
         List<Module> stashed = graph.modules().stream().filter(m -> untouched.contains(m.name())).toList();
         try (Stash ignored = Stash.hold(stashed, new Runner(false, line -> events.accept(new Event.Line(line))))) {
@@ -324,7 +324,7 @@ public final class Release {
                     .orElse(Version.ZERO);
             Decision decision = new Decision(module, base, Optional.of(next.version()), ChangeKind.CHANGED, why);
             decisions.add(decision);
-            if (next.stage() == Stage.DECIDED) {
+            if (next.uncommitted()) {
                 undecided.add(decision);
                 if (next.halfDone()) {
                     touched.add(next.module());
@@ -424,7 +424,7 @@ public final class Release {
         Set<String> unreleased = new HashSet<>();
         Set<String> releasing = new HashSet<>();
         for (Entry entry : state.modules()) {
-            if (entry.stage() == Stage.DECIDED) {
+            if (entry.uncommitted()) {
                 unreleased.add(entry.module());
             } else if (entry.stage() != Stage.SNAPSHOT) {
                 releasing.add(entry.module());
@@ -670,7 +670,7 @@ public final class Release {
                         continue;
                     }
                     try {
-                        if (entries.get(at).stage() == Stage.DECIDED && ci.isPresent()
+                        if (entries.get(at).uncommitted() && ci.isPresent()
                                 && ci.get().pending().contains(module)) {
                             repin(module);
                             Instant now = wiring.clock().instant();
@@ -691,7 +691,7 @@ public final class Release {
                             events.accept(new Event.Verdict(verdict));
                             if (verdict.stops()) {
                                 runner.say("stopped at " + module + ": " + verdict.refusal());
-                                entries.set(at, entries.get(at).at(Stage.DECIDED, verdict.refusal()));
+                                entries.set(at, entries.get(at).at(entries.get(at).stage(), verdict.refusal()));
                                 done = false;
                                 halted = true;
                                 break;
@@ -848,17 +848,16 @@ public final class Release {
             Version version = entries.get(at).version();
             Map<String, String> facts = Facts.of(umbrella, released, module, config.tagPattern(), runner.dryRun());
             Stage stage = entries.get(at).stage();
-            Optional<Stage> halfDone = entries.get(at).halfDone() ? Optional.of(stage) : Optional.empty();
             moved.add(module);
-            if (stage == Stage.DECIDED) {
+            if (entries.get(at).uncommitted()) {
                 stopIfAsked();
                 buildAtPins(module);
-                releaseCommit(module, version, facts, halfDone.equals(Optional.of(Stage.DECIDED)));
+                releaseCommit(at, module, version, facts);
                 stage = reach(at, Stage.RELEASE_COMMITTED, "");
             }
             if (stage == Stage.RELEASE_COMMITTED) {
                 stopIfAsked();
-                tag(module, version);
+                tag(module, version, entries.get(at).commit());
                 stage = reach(at, Stage.TAGGED, "");
             }
             if (stage == Stage.TAGGED) {
@@ -886,19 +885,32 @@ public final class Release {
                     }
                 }
             }
-            if (stage == Stage.PUBLISHED) {
+            if (stage == Stage.PUBLISHED || stage == Stage.SNAPSHOT_COMMITTING) {
                 stopIfAsked();
-                snapshot(module, version, facts, halfDone.equals(Optional.of(Stage.PUBLISHED)));
+                snapshot(at, module, version, facts);
                 follow(module, version);
                 stage = reach(at, Stage.SNAPSHOT, "");
             }
             return stage;
         }
 
-        private void releaseCommit(Module module, Version version, Map<String, String> facts, boolean halfDone) {
+        private void releaseCommit(int at, Module module, Version version, Map<String, String> facts) {
             Set<Path> written = pinFiles(module);
             written.add(module.dir().dir().resolve(Changelog.FILE));
-            Others others = others(module, halfDone, written);
+            Others others = others(entries.get(at), module, written);
+            reach(at, Stage.COMMITTING, "");
+            recording(at, module, others, () -> releaseFiles(at, module, version, facts, others));
+            commit(module, "release: " + module + " " + version, others);
+            Optional<String> hash = runner.dryRun() ? Optional.empty()
+                    : Git.line(module.dir().dir(), "rev-parse", "HEAD");
+            if (!runner.dryRun() && hash.isEmpty()) {
+                throw new Refusal(module + ": git did not say which commit the release is\n     Then: sluice resume");
+            }
+            entries.set(at, entries.get(at).released(hash).holding(Set.of()));
+        }
+
+        /** Changes every file the release commit holds. */
+        private void releaseFiles(int at, Module module, Version version, Map<String, String> facts, Others others) {
             List<Move> pins = new ArrayList<>();
             Map<Edge, Version> pinnedAt = new LinkedHashMap<>();
             for (Edge edge : graph.upstreams(module)) {
@@ -917,6 +929,7 @@ public final class Release {
                 Optional<String> tag = tagged.computeIfAbsent(module, m -> Tags.newest(m, config.tagPattern()))
                         .map(v -> v.tag(config.tagPattern()));
                 PinNotes.write(runner, module, PinNotes.lines(module, pinnedAt, tag, config.tagPattern()));
+                record(at, module, others);
             }
             // The parent first: every goal of versions:set resolves the parent the pom names.
             pins.stream().filter(m -> m.pin() instanceof Pin.Parent).forEach(m -> moves.move(m.pin(), m.value()));
@@ -925,8 +938,35 @@ public final class Release {
             if (config.changelog().enabled()) {
                 ChangelogStamp.stamp(runner, module, version, LocalDate.now(wiring.clock()));
             }
-            steps.run(StepPoint.BEFORE_RELEASE_COMMIT, module, facts, runner);
-            commit(module, "release: " + module + " " + version, others);
+            record(at, module, others);
+            steps.run(StepPoint.BEFORE_RELEASE_COMMIT, module, facts, runner, 0, done -> record(at, module, others));
+        }
+
+        /**
+         * Runs {@code work}, which changes the files of one of {@code module}'s commits; a refusal inside it leaves
+         * them uncommitted, so what they are is recorded for the resume.
+         */
+        private void recording(int at, Module module, Others others, Runnable work) {
+            try {
+                work.run();
+            } catch (Refusal refusal) {
+                record(at, module, others);
+                throw refusal;
+            }
+        }
+
+        /** Records which files the commit under way has changed or created so far: a kill leaves no later word. */
+        private void record(int at, Module module, Others others) {
+            if (runner.dryRun()) {
+                return;
+            }
+            Path dir = module.dir().dir();
+            Set<String> own = new LinkedHashSet<>(Git.edited(dir));
+            own.removeAll(others.edited());
+            Set<String> created = Git.untracked(dir);
+            created.stream().filter(file -> !others.untracked().contains(file)).forEach(own::add);
+            entries.set(at, entries.get(at).holding(own));
+            save(ReleaseState.Status.RUNNING);
         }
 
         /** Every file that holds one of {@code module}'s pins. */
@@ -947,19 +987,34 @@ public final class Release {
                     : tagged.computeIfAbsent(upstream, u -> Tags.newest(u, config.tagPattern()));
         }
 
-        private void tag(Module module, Version version) {
+        /** Tags {@code commit}, the release commit the run made; a preview made none. */
+        private void tag(Module module, Version version, Optional<String> commit) {
             Path dir = module.dir().dir();
             String tag = version.tag(config.tagPattern());
             Optional<String> existing = Git.line(dir, "rev-parse", "-q", "--verify", "refs/tags/" + tag + "^{commit}");
+            if (!runner.dryRun() && commit.isEmpty() && existing.isEmpty()) {
+                throw new Refusal(module + ": the run's state does not say which commit is the release of " + version
+                        + "\n     Tag it yourself as " + tag + ", then: sluice resume");
+            }
+            // A state that names no commit goes by the tag somebody made.
+            Optional<String> release = commit.or(() -> existing);
+            // --force releases from another branch, as it does past the clean gate.
+            if (!options.force() && release.isPresent() && !Git.run(dir, "merge-base", "--is-ancestor", release.get(),
+                    "refs/heads/" + config.branch()).ok()) {
+                throw new Refusal(module + ": its release commit " + release.get() + " is not on " + config.branch()
+                        + "\n     Put it back there, then: sluice resume");
+            }
             if (existing.isPresent()) {
-                if (existing.equals(Git.line(dir, "rev-parse", "HEAD"))) {
+                if (existing.equals(release)) {
                     runner.say("    " + module + " " + tag + " is on its release commit already");
                     return;
                 }
                 throw new Refusal(module + ": the tag " + tag + " is on another commit already; a tag is final, so "
                         + "release the next version");
             }
-            must(runner.git(dir, "tag", "-a", tag, "-m", "release: " + module + " " + version), module + ": the tag");
+            List<String> args = new ArrayList<>(List.of("tag", "-a", tag, "-m", "release: " + module + " " + version));
+            commit.ifPresent(args::add);
+            must(runner.git(dir, args.toArray(String[]::new)), module + ": the tag");
         }
 
         private Published publish(Module module, Version version, boolean owed) {
@@ -974,24 +1029,30 @@ public final class Release {
             return Waits.await(targets.apply(module), module, version, config, runner, sleeper);
         }
 
-        private void snapshot(Module module, Version version, Map<String, String> facts, boolean halfDone) {
-            Others others = others(module, halfDone, pinFiles(module));
-            Optional<Path> pom = pomOf(module);
-            if (pom.isPresent()) {
-                List<Move> mains = new ArrayList<>();
-                for (Edge edge : graph.upstreams(module)) {
-                    Optional<String> main = mainValue(edge.upstream());
-                    edge.pins().stream().filter(pin -> !(pin instanceof Pin.Text))
-                            .forEach(pin -> main.ifPresent(value -> mains.add(new Move(pin, value))));
-                }
-                moves.version(pom.get(), version.nextSnapshot());
-                // Every goal before the parent moves: once it names a snapshot, no goal can resolve it.
-                AfterRelease.set(runner, moves, config, module, pom.get(), version);
-                moveAll(moves, mains);
-            }
+        private void snapshot(int at, Module module, Version version, Map<String, String> facts) {
+            Others others = others(entries.get(at), module, pinFiles(module));
+            reach(at, Stage.SNAPSHOT_COMMITTING, "");
+            pomOf(module).ifPresent(pom -> recording(at, module, others, () -> snapshotFiles(module, version, pom)));
             commit(module, "back to snapshot: " + module + " " + version.nextSnapshot(), others);
+            // Committed, so the tree holds nothing of the run's: an edit found by a resume from here is somebody's.
+            entries.set(at, entries.get(at).at(Stage.PUBLISHED, "").holding(Set.of()));
+            save(ReleaseState.Status.RUNNING);
             steps.run(StepPoint.AFTER_SNAPSHOT, module, facts, runner);
             must(runner.git(module.dir().dir(), "push", "-q", "origin", config.branch()), module + ": the push");
+        }
+
+        /** Moves {@code module}'s poms to its next snapshot and its upstreams' versions on their branch. */
+        private void snapshotFiles(Module module, Version version, Path pom) {
+            List<Move> mains = new ArrayList<>();
+            for (Edge edge : graph.upstreams(module)) {
+                Optional<String> main = mainValue(edge.upstream());
+                edge.pins().stream().filter(pin -> !(pin instanceof Pin.Text))
+                        .forEach(pin -> main.ifPresent(value -> mains.add(new Move(pin, value))));
+            }
+            moves.version(pom, version.nextSnapshot());
+            // Every goal before the parent moves: once it names a snapshot, no goal can resolve it.
+            AfterRelease.set(runner, moves, config, module, pom, version);
+            moveAll(moves, mains);
         }
 
         /** Each dependent this run does not release follows {@code module} to its next snapshot; never fatal. */
@@ -1069,24 +1130,53 @@ public final class Release {
          * An edit is left out of the commit, which so holds what was built at its pins; one in a file the commit
          * must write itself ({@code written}, or any pom) cannot be told from the release's own, and is refused.
          *
-         * @param halfDone the run stopped inside this very work before: what the tree holds is its own
+         * @param entry how far the run got: when it stopped inside this very work, the files it recorded are its own,
+         *              and so are those the commit must write, which a kill leaves changed and not recorded
          */
-        private Others others(Module module, boolean halfDone, Set<Path> written) {
+        private Others others(Entry entry, Module module, Set<Path> written) {
             Path dir = module.dir().dir();
-            Set<String> edited = halfDone || runner.dryRun() ? Set.of() : Git.edited(dir);
-            if (!edited.isEmpty()) {
-                Set<Path> own = written.stream().map(file -> file.toAbsolutePath().normalize())
-                        .collect(Collectors.toSet());
-                List<String> clash = edited.stream().filter(file -> Path.of(file).endsWith("pom.xml")
-                        || own.contains(dir.resolve(file).toAbsolutePath().normalize())).toList();
+            if (runner.dryRun()) {
+                return new Others(Git.untracked(dir), Set.of());
+            }
+            Set<Path> own = written.stream().map(file -> file.toAbsolutePath().normalize())
+                    .collect(Collectors.toSet());
+            Set<String> edited = new LinkedHashSet<>(Git.edited(dir));
+            Set<String> untracked = new LinkedHashSet<>(Git.untracked(dir));
+            if (entry.halfDone()) {
+                edited.removeAll(entry.files());
+                untracked.removeAll(entry.files());
+            }
+            List<String> clash = edited.stream().filter(file -> Path.of(file).endsWith("pom.xml")
+                    || own.contains(dir.resolve(file).toAbsolutePath().normalize())).toList();
+            if (entry.halfDone()) {
                 if (!clash.isEmpty()) {
-                    throw new Refusal(Entry.EDITED + module + " has uncommitted changes in " + String.join(", ", clash)
-                            + ", which the release writes too\n     Commit or stash them, then: sluice resume");
+                    runner.say("    " + module + ": takes " + String.join(", ", clash)
+                            + " as the stopped run's, which writes there");
+                    clash.forEach(edited::remove);
                 }
+                Set<String> unknown = new LinkedHashSet<>(edited);
+                unknown.addAll(untracked);
+                // A step may write any file: left out, a killed step's work would be missing under a final tag.
+                if (entry.stage() == Stage.COMMITTING && !unknown.isEmpty()
+                        && steps.any(StepPoint.BEFORE_RELEASE_COMMIT, module)) {
+                    throw new Refusal(module + " holds " + String.join(", ", unknown) + ", which may be the stopped "
+                            + "step's or somebody's\n     Commit, stash, move or undo them (the step runs again), "
+                            + "then: sluice resume");
+                }
+            } else if (!clash.isEmpty()) {
+                throw new Refusal("edited during the run: " + module + " has uncommitted changes in "
+                        + String.join(", ", clash) + ", which the release writes too\n     Commit or stash them, "
+                        + "then: sluice resume");
+            }
+            if (!edited.isEmpty()) {
                 runner.say("    " + module + ": leaves out " + String.join(", ", edited)
                         + ", edited since the run began");
             }
-            return new Others(Git.untracked(dir), edited);
+            if (entry.halfDone() && !untracked.isEmpty()) {
+                runner.say("    " + module + ": leaves out " + String.join(", ", untracked)
+                        + ", not tracked, and not recorded as the stopped run's");
+            }
+            return new Others(untracked, edited);
         }
 
         /**

@@ -164,10 +164,11 @@ public record ReleaseProgress(Phase phase, List<Lane> lanes, List<GateVerdict> v
         public String stageLabel() {
             return switch (stage) {
                 case DECIDED -> "waiting";
+                case COMMITTING -> "committing";
                 case RELEASE_COMMITTED -> "committed";
                 case TAGGED -> "tagged";
                 case PUSHED -> "pushed";
-                case PUBLISHED -> "published";
+                case PUBLISHED, SNAPSHOT_COMMITTING -> "published";
                 case SNAPSHOT -> "done";
                 case FAILED -> "build failed";
             };
