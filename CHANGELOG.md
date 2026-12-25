@@ -5,8 +5,31 @@ All notable changes to this project are documented here, in the format of
 
 ## [Unreleased]
 
+### Changed
+
+- **One set of words for how far a module's release has gone**, in the terminal and in the window: `waiting`,
+  `committing`, `committed`, `tagged`, `pushed`, `published`, `committing its next snapshot`, `done`, `failed`.
+  The command said `release committed` and `snapshot` before. The state file keeps its own names.
+- For a user of `sluice-core`: `Decision` has a `cause()` beside its words, a stop is its own event, `Event.Stopped`,
+  and `Gates.standard` takes the `CiGate` its caller goes on asking.
+
 ### Fixed
 
+- **A Maven module that gives an upstream's version itself is refused, with its pom named.** A release moves the
+  versions of a module's root pom only, so that one would have gone on building against the old upstream, unsaid.
+- **A release says which changes an earlier one left stashed**, module by module, with the command that gives them
+  back: a run killed with `--stash` never did. When git cannot list a module's stashes at the end of a run, the run
+  says so and where the changes still are, no longer that the stash is gone.
+- **A kill or a full disk no longer leaves half a state file or half a `sluice.yml`.** Each is written beside its place,
+  then moved there.
+- **Two releases started together cannot both take over the lock of a run that was killed.**
+- **A tag with a number of more than nine digits is no version.** Such a tag, `v20261224123456.0.0`, stopped every
+  command with an error.
+- **The window's output says why a module nobody asked for is released or left**, as the command does.
+- **The Config tab's *Save* can be pressed while a field is being typed in**, and saves what it holds.
+- **The window does not check for updates while a preview runs**, and starts no preview during an update.
+- **Agreeing to stop a release and close closes the window also when the release ended during the question.**
+- **The Modules tab's *Refresh* comes back only when the newest reading ends.**
 - **sluice-desktop asks before it drops unsaved changelog notes**: on closing the window, on *Open…*, on stopping a
   release to close, and on the Changelog tab's *Reload*, which now reads the module on screen again too.
 - **The Changelog tab saves only over the file it read.** A changelog a release or an editor has changed since is left

@@ -50,6 +50,16 @@ final class Stash implements AutoCloseable {
         return new Stash(runner, held);
     }
 
+    /** Says each of {@code modules} whose changes a run that was killed never gave back. */
+    static void sayLeft(Collection<Module> modules, Runner runner) {
+        for (Module module : modules) {
+            // Oldest first: giving one back renumbers those older than it, so each command said stays right.
+            refs(module.dir().dir()).orElse(List.of()).reversed().forEach(ref -> runner.say(module
+                    + ": an earlier run left its uncommitted changes in " + ref + " (git -C " + module
+                    + " stash list); git -C " + module + " stash pop " + ref + " gives them back"));
+        }
+    }
+
     /** The modules stashed. */
     List<Module> held() {
         return held;
@@ -60,7 +70,13 @@ final class Stash implements AutoCloseable {
     public void close() {
         for (Module module : held) {
             Path dir = module.dir().dir();
-            Optional<String> ref = ref(dir);
+            Optional<List<String>> refs = refs(dir);
+            if (refs.isEmpty()) {
+                runner.say(module + ": the stashes could not be listed; its uncommitted changes are still in \""
+                        + MESSAGE + "\" (git -C " + module + " stash list)");
+                continue;
+            }
+            Optional<String> ref = refs.get().stream().findFirst();
             if (ref.isEmpty()) {
                 runner.say(module + ": its stash \"" + MESSAGE + "\" is gone, nothing to give back");
             } else if (runner.git(dir, "stash", "pop", ref.get()).ok()) {
@@ -72,13 +88,13 @@ final class Stash implements AutoCloseable {
         }
     }
 
-    /** The newest stash of {@code dir} this class made. */
-    private static Optional<String> ref(Path dir) {
+    /** The stashes of {@code dir} this class made, newest first; empty when git cannot list them. */
+    private static Optional<List<String>> refs(Path dir) {
         Proc.Result list = Git.run(dir, "stash", "list", "--format=%gd %s");
         if (!list.ok()) {
             return Optional.empty();
         }
-        return list.lines().stream().filter(line -> line.endsWith(MESSAGE))
-                .map(line -> line.substring(0, line.indexOf(' '))).findFirst();
+        return Optional.of(list.lines().stream().filter(line -> line.endsWith(MESSAGE))
+                .map(line -> line.substring(0, line.indexOf(' '))).toList());
     }
 }

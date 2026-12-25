@@ -82,6 +82,59 @@ class PinsTest {
         assertEquals(List.of(new Pin.Literal(pomOf("b"), new Coordinate("g", "a"))), onlyEdge(umbrella).pins());
     }
 
+    /** {@code b} with one Maven module, {@code b/part}, whose pom is {@code part}. */
+    private PlainUmbrella withPart(String part) {
+        return new PlainUmbrella(tmp)
+                .module("a", pom("a", "1.0.0-SNAPSHOT", ""))
+                .module("b", pom("b", "1.0.0-SNAPSHOT", "  <packaging>pom</packaging>\n"
+                        + "  <properties><a.version>1.0.0-SNAPSHOT</a.version></properties>\n"
+                        + "  <modules><module>part</module></modules>\n" + dep("a", "${a.version}")))
+                .file("b/part/pom.xml", part);
+    }
+
+    private void refusedNamingThePart(PlainUmbrella umbrella) {
+        Refusal refusal = assertThrows(Refusal.class, () -> Graph.build(umbrella.layout(), Config.defaults()));
+        assertTrue(refusal.getMessage().startsWith(tmp.resolve("b/part/pom.xml").toAbsolutePath().normalize()
+                + ": "), refusal.getMessage());
+    }
+
+    @Test
+    void aMavenModuleGivingAnUpstreamsVersionItselfRefused() {
+        refusedNamingThePart(withPart(pom("part", "1.0.0-SNAPSHOT", dep("a", "1.0.0-SNAPSHOT"))));
+    }
+
+    @Test
+    void aMavenModulePinningAnUpstreamByItsOwnPropertyRefused() {
+        refusedNamingThePart(withPart(pom("part", "1.0.0-SNAPSHOT",
+                "  <properties><own.version>1.0.0-SNAPSHOT</own.version></properties>\n"
+                        + dep("a", "${own.version}"))));
+    }
+
+    @Test
+    void aMavenModuleGivingAnUpstreamItsOwnVersionRefused() {
+        refusedNamingThePart(withPart(pom("part", "1.0.0-SNAPSHOT", dep("a", "${project.version}"))));
+    }
+
+    @Test
+    void aMavenModuleWhoseParentIsAnUpstreamRefused() {
+        refusedNamingThePart(withPart("<project><modelVersion>4.0.0</modelVersion>"
+                + "<parent><groupId>g</groupId><artifactId>a</artifactId><version>1.0.0-SNAPSHOT</version>"
+                + "<relativePath/></parent><artifactId>part</artifactId></project>"));
+    }
+
+    /** The version its module's root pom gives, or its own module's, is moved with the root pom. */
+    @Test
+    void aMavenModuleTakingItsVersionsFromItsModuleIsLeftAlone() {
+        PlainUmbrella umbrella = withPart("<project><modelVersion>4.0.0</modelVersion>"
+                + "<parent><groupId>g</groupId><artifactId>b</artifactId><version>1.0.0-SNAPSHOT</version></parent>"
+                + "<artifactId>part</artifactId><dependencies>"
+                + "<dependency><groupId>g</groupId><artifactId>a</artifactId><version>${a.version}</version></dependency>"
+                + "<dependency><groupId>g</groupId><artifactId>b</artifactId><version>${project.version}</version>"
+                + "</dependency></dependencies></project>");
+
+        assertEquals(List.of(new Pin.Property(pomOf("b"), "a.version")), onlyEdge(umbrella).pins());
+    }
+
     private static String copied(String artifactId, String version) {
         return "  <build><plugins><plugin><artifactId>maven-dependency-plugin</artifactId><executions><execution>"
                 + "<configuration><artifactItems><artifactItem><groupId>g</groupId><artifactId>" + artifactId

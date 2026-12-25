@@ -40,8 +40,6 @@ class PrefsTest {
         prefs.opened(one);
 
         assertEquals(List.of(one, two), prefs.recent());
-        prefs.forget(one);
-        assertEquals(List.of(two), prefs.recent());
     }
 
     @Test

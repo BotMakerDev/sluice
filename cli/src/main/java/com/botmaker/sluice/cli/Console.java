@@ -3,7 +3,6 @@
 
 package com.botmaker.sluice.cli;
 
-import com.botmaker.sluice.decide.Decider;
 import com.botmaker.sluice.decide.Decision;
 import com.botmaker.sluice.decide.Plan;
 import com.botmaker.sluice.execute.Event;
@@ -56,7 +55,8 @@ final class Console implements Consumer<Event> {
             case Event.Decided decided -> decided(decided.plan());
             case Event.Verdict verdict when verbose -> verdict(verdict.verdict());
             case Event.Verdict verdict -> held.add(verdict.verdict());
-            case Event.Reached reached -> out.println(reached.module() + ": " + words(reached.stage().name()));
+            case Event.Reached reached -> out.println(reached.module() + ": " + reached.stage().label());
+            case Event.Stopped stopped -> out.println(stopped.text());
             case Event.Line line -> out.println(line.text());
         }
         out.flush();
@@ -84,11 +84,11 @@ final class Console implements Consumer<Event> {
         out.println("decided:");
         for (Decision decision : plan.decisions()) {
             // A module nobody named, added or left because a release owes it, is always said with its reason.
-            boolean owed = decision.reason().startsWith(Decider.ADDED) || decision.reason().startsWith(Decider.LEFT);
+            boolean said = why || decision.unasked();
             if (decision.releasing()) {
                 out.println("  " + decision.module() + " " + decision.base() + " -> " + decision.release().get()
-                        + (why || owed ? "  (" + decision.reason() + ")" : ""));
-            } else if (why || owed) {
+                        + (said ? "  (" + decision.reason() + ")" : ""));
+            } else if (said) {
                 out.println("  " + decision.module() + " " + decision.base() + ", not released  ("
                         + decision.reason() + ")");
             }
@@ -121,16 +121,11 @@ final class Console implements Consumer<Event> {
 
     /** A state file, one line per module. */
     void state(ReleaseState state) {
-        out.println("status: " + words(state.status().name()));
+        out.println("status: " + state.status().name().toLowerCase());
         for (ReleaseState.Entry entry : state.modules()) {
-            out.println("  " + entry.module() + " " + entry.version() + ": " + words(entry.stage().name())
+            out.println("  " + entry.module() + " " + entry.version() + ": " + entry.stage().label()
                     + (entry.detail().isEmpty() ? "" : " (" + entry.detail() + ")"));
         }
         out.flush();
-    }
-
-    /** {@code RELEASE_COMMITTED} as {@code release committed}. */
-    private static String words(String constant) {
-        return constant.toLowerCase().replace('_', ' ');
     }
 }

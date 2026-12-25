@@ -145,7 +145,7 @@ public final class ModulesTab extends BorderPane {
                 umbrella = reread;
                 onMain.setText(onBranch(reread));
                 table.getItems().setAll(reread.modules().stream().map(Row::new).toList());
-                ask();
+                ask(reread, List.copyOf(table.getItems()), current);
             } else {
                 refresh.setDisable(false);
                 status.setText("Could not read the umbrella again: " + Io.message(unreadable));
@@ -157,27 +157,29 @@ public final class ModulesTab extends BorderPane {
         return "On " + umbrella.config().branch();
     }
 
-    private void ask() {
+    /**
+     * Fills each of {@code rows}, whose cells are asking already. Called on the FX thread with what it reads off it:
+     * the table and the umbrella may be another refresh's by then.
+     */
+    private void ask(Umbrella umbrella, List<Row> rows, long current) {
         status.setText("Asking each module's remote, CI and target…");
         Function<Module, PublishTarget> targets = Targets.of(umbrella.config());
         Io.async(GitHub::fromEnvironment).whenComplete((github, error) -> {
             Optional<GitHub> gh = error == null ? github : Optional.empty();
-            List<Row> rows = List.copyOf(table.getItems());
-            Platform.runLater(() -> rows.forEach(row -> row.tag = row.ci = row.build = row.pins = Cell.ASKING));
-            Platform.runLater(table::refresh);
             List<CompletableFuture<Void>> asked = rows.stream().map(row -> Io.run(() -> {
                 Optional<Links> links = Links.of(row.module);
-                Cell pins = pins(row.module);
+                Cell pins = pins(umbrella, row.module);
                 post(() -> {
                     row.links = links;
                     row.pins = pins;
                 });
-                Cell ci = ci(row.module, gh);
+                Cell ci = ci(ModuleStatus.ci(row.module, umbrella.config(), gh));
                 post(() -> row.ci = ci);
                 Optional<Version> tag = ModuleStatus.latestTag(row.module, umbrella.config());
                 Cell tagCell = tag.map(v -> new Cell(v.tag(umbrella.config().tagPattern()), Tone.OK, ""))
                         .orElse(new Cell("never tagged", Tone.DIM, ""));
-                Cell build = tag.map(v -> build(row.module, v, targets.apply(row.module)))
+                Cell build = tag.map(v -> build(ModuleStatus.build(row.module, v, umbrella.config(),
+                                targets.apply(row.module))))
                         .orElse(new Cell("—", Tone.DIM, ""));
                 post(() -> {
                     row.tag = tagCell;
@@ -203,6 +205,9 @@ public final class ModulesTab extends BorderPane {
             })).toList();
             CompletableFuture.allOf(asked.toArray(CompletableFuture[]::new))
                     .whenComplete((done, failed) -> Platform.runLater(() -> {
+                        if (current != refreshes) {
+                            return;
+                        }
                         refresh.setDisable(false);
                         status.setText(gh.isEmpty() ? "No GitHub token (GITHUB_TOKEN, or gh auth token): CI is unknown."
                                 : "");
@@ -226,7 +231,7 @@ public final class ModulesTab extends BorderPane {
         });
     }
 
-    private Cell pins(Module module) {
+    private static Cell pins(Umbrella umbrella, Module module) {
         List<PinState> pins = ModuleStatus.pins(umbrella.graph(), module);
         if (pins.isEmpty()) {
             return new Cell("—", Tone.DIM, "pins no upstream");
@@ -240,10 +245,6 @@ public final class ModulesTab extends BorderPane {
                         + pin.upstreamVersion().orElse("?")).toList()));
     }
 
-    private Cell ci(Module module, Optional<GitHub> github) {
-        return ci(ModuleStatus.ci(module, umbrella.config(), github));
-    }
-
     private static Cell ci(ModuleStatus.Ci ci) {
         Tone tone = switch (ci.state()) {
             case GREEN -> Tone.OK;
@@ -254,8 +255,7 @@ public final class ModulesTab extends BorderPane {
         return new Cell(text, tone, ci.line());
     }
 
-    private Cell build(Module module, Version version, PublishTarget target) {
-        ModuleStatus.TargetBuild build = ModuleStatus.build(module, version, umbrella.config(), target);
+    private static Cell build(ModuleStatus.TargetBuild build) {
         Tone tone = switch (build.state()) {
             case SERVED -> Tone.OK;
             case FAILED -> Tone.BROKEN;

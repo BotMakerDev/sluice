@@ -13,7 +13,8 @@ import java.util.regex.Pattern;
  */
 public record Version(int major, int minor, int patch) implements Comparable<Version> {
 
-    private static final Pattern SHAPE = Pattern.compile("^v?([0-9]+)\\.([0-9]+)\\.([0-9]+)$");
+    /** Nine digits at most in a part: any such number is an {@code int}. */
+    private static final Pattern SHAPE = Pattern.compile("^v?([0-9]{1,9})\\.([0-9]{1,9})\\.([0-9]{1,9})$");
 
     /** The version a module with no tag at all is bumped from. */
     public static final Version ZERO = new Version(0, 0, 0);

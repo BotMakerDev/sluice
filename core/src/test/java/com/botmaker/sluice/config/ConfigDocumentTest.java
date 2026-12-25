@@ -51,6 +51,18 @@ class ConfigDocumentTest {
         assertEquals(COMMENTED, Files.readString(tmp.resolve("sluice.yml")));
     }
 
+    /** The file already there is never written into, so a kill leaves it whole: a second name still reads it. */
+    @Test
+    void aSaveReplacesTheFileWhole(@TempDir Path tmp) throws IOException {
+        Path file = Files.writeString(tmp.resolve("sluice.yml"), COMMENTED);
+        Path before = Files.createLink(tmp.resolve("before.yml"), file);
+
+        doc().set(List.of("target"), "none").save(tmp);
+
+        assertEquals(COMMENTED, Files.readString(before));
+        assertEquals(COMMENTED.replace("target: jitpack   #", "target: none   #"), Files.readString(file));
+    }
+
     @Test
     void settingAScalarChangesOnlyIt() {
         String edited = doc().set(List.of("modules", "app", "alias"), "app2").text();

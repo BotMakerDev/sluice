@@ -43,17 +43,20 @@ public final class Gates {
     /** The same, each module's GitHub repository {@code repos}'s. */
     public static List<Gate> standard(Config config, Function<Module, PublishTarget> targets,
                                       Optional<GitHub> github, Function<Module, Optional<Repo>> repos) {
-        return standard(config, targets, github, repos, false);
+        return standard(config, targets, new CiGate(github, repos), repos, false);
     }
 
-    /** The same, uncommitted changes said to be stashed when {@code stashing}: a preview of a run with --stash. */
-    public static List<Gate> standard(Config config, Function<Module, PublishTarget> targets,
-                                      Optional<GitHub> github, Function<Module, Optional<Repo>> repos,
-                                      boolean stashing) {
+    /**
+     * The same, with the CI gate the caller goes on asking about what it left pending.
+     *
+     * @param stashing say uncommitted changes are stashed: a preview of a run with --stash
+     */
+    public static List<Gate> standard(Config config, Function<Module, PublishTarget> targets, CiGate ci,
+                                      Function<Module, Optional<Repo>> repos, boolean stashing) {
         List<Gate> gates = new ArrayList<>(List.of(new ToolGate(ToolGate.Running.of(Gates.class), repos),
                 new CleanGate(Set.of(), stashing), new OwedGate(),
                 new PinsAtMainGate(),
-                new TextPinGate(), new ChangelogGate(), new CiGate(github, repos), new PinsResolveGate(targets),
+                new TextPinGate(), new ChangelogGate(), ci, new PinsResolveGate(targets),
                 new TargetGate(targets)));
         config.gates().forEach(command -> gates.add(new CommandGate(command)));
         gates.add(new BuildsAtPinsGate(targets, List.of(), Optional.of(BuildsAtPinsGate.lastingRepository())));

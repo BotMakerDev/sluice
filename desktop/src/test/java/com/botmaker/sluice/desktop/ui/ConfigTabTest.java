@@ -70,6 +70,38 @@ class ConfigTabTest extends FxHeadless {
     }
 
     @Test
+    void saveIsArmedWhileTheFirstEditIsBeingTypedAndTakesIt() throws Exception {
+        interact(() -> tab.select("General"));
+        interact(() -> {
+            TextField branch = lookup("#field-branch").queryAs(TextField.class);
+            branch.requestFocus();
+            branch.setText("release");
+        });
+        assertFalse(tab.saveButton().isDisabled());
+
+        interact(() -> tab.saveButton().fire());
+        answer(ButtonType.CLOSE);
+
+        assertEquals(YAML.replace("branch: main", "branch: release"),
+                Files.readString(fixture.root().resolve("sluice.yml")));
+        assertTrue(tab.saveButton().isDisabled());
+    }
+
+    @Test
+    void aFieldTypedBackToWhatItWasLeavesNothingToSave() {
+        interact(() -> tab.select("General"));
+        interact(() -> {
+            TextField branch = lookup("#field-branch").queryAs(TextField.class);
+            branch.requestFocus();
+            branch.setText("release");
+            branch.setText("main");
+            tab.requestFocus();
+        });
+
+        assertTrue(tab.saveButton().isDisabled());
+    }
+
+    @Test
     void aModuleFormWritesUnderItsModuleAndTheGraphFollows() {
         // A scroll pane's content joins the scene once it is laid out: the field is looked up after.
         interact(() -> tab.select("Modules"));

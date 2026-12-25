@@ -47,12 +47,6 @@ public final class Prefs {
         flush();
     }
 
-    public void forget(Path root) {
-        List<Path> next = recent().stream().filter(p -> !p.equals(root)).toList();
-        node.put(RECENT_KEY, String.join("\n", next.stream().map(Path::toString).toList()));
-        flush();
-    }
-
     public Optional<Theme> theme() {
         return Theme.fromId(node.get(THEME_KEY, ""));
     }

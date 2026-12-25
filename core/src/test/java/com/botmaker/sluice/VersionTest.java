@@ -22,6 +22,13 @@ class VersionTest {
     }
 
     @Test
+    void aPartOfMoreThanNineDigitsIsNoVersion() {
+        assertEquals(Optional.of(new Version(999_999_999, 0, 0)), Version.parse("v999999999.0.0"));
+        assertTrue(Version.parse("v20261224123456.0.0").isEmpty());
+        assertTrue(Version.parse("0.0.1000000000").isEmpty());
+    }
+
+    @Test
     void bumpZeroesWhatIsBelow() {
         Version v = new Version(1, 2, 3);
         assertEquals(new Version(1, 2, 4), v.bump(Level.PATCH));

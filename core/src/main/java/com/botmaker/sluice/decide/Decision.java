@@ -14,11 +14,18 @@ import java.util.Optional;
  * @param base    its newest released version, {@link Version#ZERO} when it was never tagged
  * @param release the version this run cuts; empty when it cuts none
  * @param change  what changed in it since {@code base}
- * @param reason  why it is released or not, in words
+ * @param cause   why it is released or not
+ * @param reason  the same, in words
  */
-public record Decision(Module module, Version base, Optional<Version> release, ChangeKind change, String reason) {
+public record Decision(Module module, Version base, Optional<Version> release, ChangeKind change, Cause cause,
+                       String reason) {
 
     public boolean releasing() {
         return release.isPresent();
+    }
+
+    /** Whether the run decided it for a module nobody named: its reason is always said. */
+    public boolean unasked() {
+        return cause == Cause.ADDED || cause == Cause.LEFT;
     }
 }

@@ -153,6 +153,7 @@ final class ReleaseFixture {
     private static void said(Event event, List<String> lines) {
         switch (event) {
             case Event.Line line -> lines.add(line.text());
+            case Event.Stopped stopped -> lines.add(stopped.text());
             case Event.Verdict verdict -> lines.add(verdict.verdict().status() + " " + verdict.verdict().line()
                     + " " + verdict.verdict().refusal());
             default -> {

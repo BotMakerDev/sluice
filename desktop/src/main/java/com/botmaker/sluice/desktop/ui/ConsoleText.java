@@ -25,7 +25,8 @@ final class ConsoleText {
         return switch (event) {
             case Event.Decided decided -> decided(decided.plan());
             case Event.Verdict verdict -> verdict(verdict.verdict());
-            case Event.Reached reached -> List.of(reached.module() + ": " + words(reached.stage().name()));
+            case Event.Reached reached -> List.of(reached.module() + ": " + reached.stage().label());
+            case Event.Stopped stopped -> List.of(stopped.text());
             case Event.Line line -> List.of(line.text());
         };
     }
@@ -49,8 +50,11 @@ final class ConsoleText {
     static List<String> decided(Plan plan) {
         List<String> lines = new ArrayList<>(List.of("decided:"));
         for (Decision decision : plan.decisions()) {
+            String why = decision.unasked() ? "  (" + decision.reason() + ")" : "";
             if (decision.releasing()) {
-                lines.add("  " + decision.module() + " " + decision.base() + " -> " + decision.release().get());
+                lines.add("  " + decision.module() + " " + decision.base() + " -> " + decision.release().get() + why);
+            } else if (decision.unasked()) {
+                lines.add("  " + decision.module() + " " + decision.base() + ", not released" + why);
             }
         }
         return lines;
@@ -61,10 +65,5 @@ final class ConsoleText {
                 + verdict.line()));
         verdict.repair().forEach(line -> lines.add("    " + line));
         return lines;
-    }
-
-    /** {@code RELEASE_COMMITTED} as {@code release committed}. */
-    private static String words(String constant) {
-        return constant.toLowerCase().replace('_', ' ');
     }
 }

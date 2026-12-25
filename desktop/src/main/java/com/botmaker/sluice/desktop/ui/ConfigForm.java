@@ -41,6 +41,9 @@ final class ConfigForm extends GridPane {
         ConfigDocument doc();
 
         void edit(UnaryOperator<ConfigDocument> change);
+
+        /** Whether a field holds text typed since it was shown, which it writes when it is left. */
+        void typing(boolean typing);
     }
 
     private final Host host;
@@ -276,12 +279,30 @@ final class ConfigForm extends GridPane {
         return field;
     }
 
-    /** Enter, or leaving the field, writes it: a value is written whole, never a keystroke at a time. */
-    private static void commitOn(TextField field, Runnable write) {
-        field.setOnAction(e -> write.run());
+    /**
+     * Enter, or leaving the field, writes it: a value is written whole, never a keystroke at a time. Until then the
+     * host knows it is being typed. Called once the field's refresher is there: this one runs after it.
+     */
+    private void commitOn(TextField field, Runnable write) {
+        String[] settled = {""};
+        Runnable settle = () -> {
+            settled[0] = field.getText();
+            host.typing(false);
+        };
+        refreshers.add(settle);
+        Runnable commit = () -> {
+            write.run();
+            settle.run();
+        };
+        field.textProperty().addListener((o, was, is) -> {
+            if (!refreshing) {
+                host.typing(!is.equals(settled[0]));
+            }
+        });
+        field.setOnAction(e -> commit.run());
         field.focusedProperty().addListener((o, was, is) -> {
             if (!is) {
-                write.run();
+                commit.run();
             }
         });
     }

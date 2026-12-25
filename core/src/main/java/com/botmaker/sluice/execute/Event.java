@@ -22,6 +22,15 @@ public sealed interface Event {
     record Reached(Module module, Stage stage) implements Event {
     }
 
+    /** The run stopped at {@code module}, {@code why} in words. */
+    record Stopped(Module module, String why) implements Event {
+
+        /** The line that says it. */
+        public String text() {
+            return "stopped at " + module + ": " + why;
+        }
+    }
+
     /** One line of narration, or a command echoed. */
     record Line(String text) implements Event {
     }

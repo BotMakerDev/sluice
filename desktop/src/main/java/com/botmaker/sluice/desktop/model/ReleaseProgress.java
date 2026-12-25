@@ -159,20 +159,6 @@ public record ReleaseProgress(Phase phase, List<Lane> lanes, List<GateVerdict> v
                 case SNAPSHOT -> !state(Step.SNAPSHOT).settled();
             };
         }
-
-        /** The stage's word, for a person. */
-        public String stageLabel() {
-            return switch (stage) {
-                case DECIDED -> "waiting";
-                case COMMITTING -> "committing";
-                case RELEASE_COMMITTED -> "committed";
-                case TAGGED -> "tagged";
-                case PUSHED -> "pushed";
-                case PUBLISHED, SNAPSHOT_COMMITTING -> "published";
-                case SNAPSHOT -> "done";
-                case FAILED -> "build failed";
-            };
-        }
     }
 
     /** The tiles' numbers, counted from the lanes and nothing else. */

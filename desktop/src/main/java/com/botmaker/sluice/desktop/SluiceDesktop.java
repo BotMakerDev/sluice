@@ -98,8 +98,8 @@ public final class SluiceDesktop extends Application {
         Button updates = new Button("Check for updates");
         updates.setOnAction(e -> {
             // An update may replace the files this process runs from: never while a release runs on them.
-            if (release != null && release.running()) {
-                message.setText("A release is running: check for updates once it has ended.");
+            if (release != null && release.busy()) {
+                message.setText("A release or a preview is running: check for updates once it has ended.");
                 return;
             }
             updates.setDisable(true);
@@ -239,6 +239,11 @@ public final class SluiceDesktop extends Application {
         alert.setHeaderText("Stop the release and close");
         // The window closes by itself once the run ends, with no close request: the edits are asked about now.
         if (alert.showAndWait().filter(ButtonType.OK::equals).isPresent() && editsMayGo()) {
+            if (!release.releasing().get()) {
+                // It ended while the question was open: no end is left to close the window on.
+                stage.close();
+                return;
+            }
             closeWhenEnded = true;
             release.stop();
             message.setText("Stopping the release; the window closes when it has.");

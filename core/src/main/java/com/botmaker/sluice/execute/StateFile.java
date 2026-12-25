@@ -6,6 +6,7 @@ package com.botmaker.sluice.execute;
 import com.botmaker.sluice.Json;
 import com.botmaker.sluice.Refusal;
 import com.botmaker.sluice.Version;
+import com.botmaker.sluice.WholeFile;
 import com.botmaker.sluice.execute.ReleaseState.Entry;
 import com.botmaker.sluice.execute.ReleaseState.Status;
 import org.snakeyaml.engine.v2.api.Load;
@@ -83,7 +84,7 @@ final class StateFile {
     static void write(Path file, ReleaseState state) {
         try {
             Files.createDirectories(file.getParent());
-            Files.writeString(file, json(state));
+            WholeFile.write(file, json(state));
         } catch (IOException e) {
             throw new Refusal(file + ": the release's state could not be written (" + e.getMessage() + ")");
         }

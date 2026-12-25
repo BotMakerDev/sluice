@@ -98,7 +98,7 @@ class ReleaseWatchTest {
         watch.accept(new Event.Decided(plan), T0);
         watch.accept(new Event.Reached(a, Stage.SNAPSHOT), T0.plusSeconds(5));
         watch.accept(new Event.Reached(b, Stage.RELEASE_COMMITTED), T0.plusSeconds(6));
-        watch.accept(new Event.Line("stopped at b: stopped by the operator"), T0.plusSeconds(7));
+        watch.accept(new Event.Stopped(b, "stopped by the operator"), T0.plusSeconds(7));
         watch.ended(Release.Status.STOPPED, T0.plusSeconds(8));
 
         ReleaseProgress progress = watch.progress(T0.plusSeconds(100));

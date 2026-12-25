@@ -85,7 +85,8 @@ class DecideTest {
 
         assertEquals(Map.of("b", "1.1.0"), releasing(alone));
         assertEquals(Map.of("a", "1.0.1", "b", "1.1.0"), releasing(with));
-        assertTrue(of(with, "a").reason().startsWith(Decider.ADDED + "an upstream of b"), of(with, "a").reason());
+        assertEquals(Cause.ADDED, of(with, "a").cause());
+        assertTrue(of(with, "a").reason().startsWith("added, an upstream of b"), of(with, "a").reason());
     }
 
     @Test

@@ -4,6 +4,7 @@
 package com.botmaker.sluice.config;
 
 import com.botmaker.sluice.Refusal;
+import com.botmaker.sluice.WholeFile;
 import org.snakeyaml.engine.v2.api.Dump;
 import org.snakeyaml.engine.v2.api.DumpSettings;
 import org.snakeyaml.engine.v2.api.Load;
@@ -68,7 +69,7 @@ public final class ConfigDocument {
     public void save(Path umbrella) {
         Path file = umbrella.resolve(ConfigLoader.FILE);
         try {
-            Files.writeString(file, text);
+            WholeFile.write(file, text);
         } catch (IOException e) {
             throw new Refusal(file + ": could not be written (" + e.getMessage() + ")");
         }

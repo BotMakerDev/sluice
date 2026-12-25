@@ -60,8 +60,62 @@ final class Pins {
         List<Edge> edges = new ArrayList<>();
         for (Module down : modules) {
             down.pom().ifPresent(pom -> pins.edges(down, pom, edges));
+            down.pom().ifPresent(pom -> pins.refuseOwnVersions(down, pom, new HashSet<>(Set.of(pom.file()))));
         }
         return edges;
+    }
+
+    /**
+     * An edge is read from a module's root pom, and a release moves only that one: a Maven module under it that
+     * gives another module's version itself would keep building against the old one.
+     *
+     * @param pom the pom whose Maven modules are looked at, and theirs
+     */
+    private void refuseOwnVersions(Module down, PomFile pom, Set<Path> seen) {
+        for (Path file : PomReader.modules(pom.file())) {
+            Optional<PomFile> read = Files.isRegularFile(file) && seen.add(file) ? readOnce(file) : Optional.empty();
+            if (read.isEmpty()) {
+                continue;
+            }
+            PomFile child = read.get();
+            child.parent().flatMap(parent -> byCoordinate(parent.coordinate())).filter(up -> up != down)
+                    .ifPresent(up -> {
+                        throw new Refusal(child.file() + ": its parent is " + up + "; sluice moves a parent's version "
+                                + "only in " + root(down) + ": name that parent there, and that pom here");
+                    });
+            for (Reference reference : child.references()) {
+                byCoordinate(reference.coordinate()).filter(up -> up != down)
+                        .filter(up -> reference.version().filter(version -> own(down, child, version)).isPresent())
+                        .ifPresent(up -> {
+                            throw new Refusal(child.file() + ": " + reference.where().spelling() + " on " + up
+                                    + " has the version " + reference.version().get() + "; sluice moves only the "
+                                    + "versions in " + root(down) + ": give it there, as a property or in "
+                                    + "dependencyManagement");
+                        });
+            }
+            refuseOwnVersions(down, child, seen);
+        }
+    }
+
+    /** Whether {@code version}, given in {@code child}, is one the root pom of {@code down} does not give. */
+    private boolean own(Module down, PomFile child, String version) {
+        Matcher property = PROPERTY.matcher(version);
+        // ${project.version} is the child's own version, never the upstream's.
+        if (!property.matches() || mavens(property.group(1))) {
+            return true;
+        }
+        return declaring(child, property.group(1)).map(PomFile::file)
+                .filter(file -> !file.equals(root(down)) && owner(file).filter(down::equals).isPresent()).isPresent();
+    }
+
+    /** Whether {@code property} is one Maven sets itself. */
+    private static boolean mavens(String property) {
+        return property.startsWith("project.") || property.startsWith("pom.");
+    }
+
+    /** The one pom of {@code module} a release moves versions in. */
+    private static Path root(Module module) {
+        return module.pom().orElseThrow().file();
     }
 
     private void edges(Module down, PomFile pom, List<Edge> into) {
@@ -96,7 +150,7 @@ final class Pins {
     }
 
     private Edge propertyEdge(Module up, Module down, PomFile pom, String name, String where) {
-        if (name.startsWith("project.") || name.startsWith("pom.")) {
+        if (mavens(name)) {
             throw new Refusal(pom.file() + ": " + where + " on " + up + " has the version ${" + name
                     + "}, a property Maven sets itself; sluice moves a literal version or a declared property");
         }

@@ -4,7 +4,7 @@
 package com.botmaker.sluice.desktop.ui;
 
 import com.botmaker.sluice.Level;
-import com.botmaker.sluice.decide.Decider;
+import com.botmaker.sluice.decide.Cause;
 import com.botmaker.sluice.decide.Decision;
 import com.botmaker.sluice.desktop.model.Io;
 import com.botmaker.sluice.desktop.model.Links;
@@ -316,12 +316,17 @@ public final class ReleaseTab extends BorderPane {
         return watch != null && watch.running();
     }
 
+    /** Whether a release or a preview runs, a dropped preview's last gate included, or a release is being agreed to. */
+    public boolean busy() {
+        return running() || previewing || droppedRunning || asking;
+    }
+
     /** True from a run's start until its end is shown; it changes on the FX thread, before {@link #setOnEnded}'s. */
     public ReadOnlyBooleanProperty releasing() {
         return releasing.getReadOnlyProperty();
     }
 
-    /** While this says so, no release or resume starts: an update may be replacing the files it would run on. */
+    /** While this says so, no preview, release or resume starts: an update may be replacing the files it would run on. */
     public void setBlocked(BooleanSupplier blocked) {
         this.blocked = blocked;
     }
@@ -431,22 +436,26 @@ public final class ReleaseTab extends BorderPane {
     }
 
     private void buttons() {
-        boolean busy = running();
+        boolean running = running();
         ReleaseSpec spec = spec();
-        boolean held = busy || previewing || droppedRunning || asking || rereading;
+        boolean held = busy() || rereading;
         preview.setDisable(held || spec.empty());
         execute.setDisable(held || armed.isEmpty() || !armed.get().equals(spec));
-        stop.setDisable(!(busy || previewing) || stopAsked.get());
+        stop.setDisable(!(running || previewing) || stopAsked.get());
         resume.setDisable(!mayResume() || resumable.isEmpty());
-        all.setDisable(busy);
-        table.setEditable(!busy);
+        all.setDisable(running);
+        table.setEditable(!running);
     }
 
     private boolean mayResume() {
-        return !running() && !previewing && !droppedRunning && !asking && !rereading;
+        return !busy() && !rereading;
     }
 
     private void preview() {
+        if (blocked.getAsBoolean()) {
+            status.setText("sluice is updating itself: preview once the update has ended.");
+            return;
+        }
         ReleaseSpec spec = spec();
         if (!spec.wellFormed()) {
             banner.show("Not a request", spec.picked().entrySet().stream()
@@ -512,7 +521,7 @@ public final class ReleaseTab extends BorderPane {
 
     private static String cutText(Decision decision) {
         // An owed dependent the run adds says so, so the operator sees it was not asked for.
-        String added = decision.reason().startsWith(Decider.ADDED) ? "  (" + decision.reason() + ")" : "";
+        String added = decision.cause() == Cause.ADDED ? "  (" + decision.reason() + ")" : "";
         return decision.release().map(version -> decision.base() + " → " + version + added)
                 .orElse("left (" + decision.reason() + ")");
     }
@@ -521,7 +530,7 @@ public final class ReleaseTab extends BorderPane {
     private static List<String> added(Release.Preview result) {
         return result.plan().releasing().keySet().stream()
                 .filter(module -> result.plan().decision(module)
-                        .filter(d -> d.reason().startsWith(Decider.ADDED)).isPresent())
+                        .filter(d -> d.cause() == Cause.ADDED).isPresent())
                 .map(Module::name).toList();
     }
 
@@ -592,7 +601,7 @@ public final class ReleaseTab extends BorderPane {
     private String resumed(ReleaseState.Entry entry) {
         String pattern = umbrella.config().tagPattern();
         String was = entry.stage() == Stage.FAILED ? "in place of " + entry.version().tag(pattern) + ", failed"
-                : entry.stage().name().toLowerCase().replace('_', ' ');
+                : entry.stage().label();
         return "    " + entry.module() + "  " + entry.resumed().version().tag(pattern) + "  (" + was + ")"
                 + (entry.detail().isBlank() ? "" : ": " + entry.detail());
     }

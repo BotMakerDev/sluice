@@ -87,6 +87,8 @@ public final class ConfigTab extends BorderPane {
     private boolean syncingYaml;
     /** Set while a save writes: no second one starts. */
     private boolean saving;
+    /** Set while a field holds text the document does not have yet: Save takes it. */
+    private boolean typing;
     private ObservableBooleanValue blocked = new SimpleBooleanProperty();
     private Section current;
     private Runnable onSaved = () -> {
@@ -107,6 +109,12 @@ public final class ConfigTab extends BorderPane {
             @Override
             public void edit(UnaryOperator<ConfigDocument> change) {
                 ConfigTab.this.edit(change);
+            }
+
+            @Override
+            public void typing(boolean typing) {
+                ConfigTab.this.typing = typing;
+                buttons();
             }
         };
 
@@ -423,7 +431,7 @@ public final class ConfigTab extends BorderPane {
      */
     private void buttons() {
         boolean refused = graphView.flatMap(GraphView::refusal).isPresent();
-        save.setDisable(saving || blocked.get() || !dirty() || !loaderProblems.isEmpty() || refused);
+        save.setDisable(saving || blocked.get() || !(typing || dirty()) || !loaderProblems.isEmpty() || refused);
         revert.setDisable(saving);
     }
 
@@ -460,6 +468,11 @@ public final class ConfigTab extends BorderPane {
     }
 
     private void save() {
+        // A field being typed in writes when it loses focus: take it, as when the edit may be discarded.
+        requestFocus();
+        if (!dirty()) {
+            return;
+        }
         ConfigDocument text = doc.get();
         String before = saved.text();
         saving = true;

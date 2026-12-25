@@ -42,10 +42,6 @@ import java.util.stream.Collectors;
 public final class Decider {
 
     private static final String SNAPSHOT = "-SNAPSHOT";
-    /** How the reason of a dependent released only because a release owes it begins. */
-    public static final String ADDED = "added, ";
-    /** How the reason of an owed dependent {@link Dependents#LEAVE} left begins. */
-    public static final String LEFT = "left, ";
 
     private Decider() {
     }
@@ -73,6 +69,7 @@ public final class Decider {
                             Optional.of(level))));
 
             Optional<Version> release = Optional.empty();
+            Cause cause = Cause.REQUESTED;
             String reason;
             if (request.isPresent() && request.get().exact().isPresent()) {
                 Version exact = request.get().exact().get();
@@ -94,30 +91,31 @@ public final class Decider {
             } else if (upstreamOf.containsKey(module) && change.kind().releasable()) {
                 // Left out, the named module would build at this one's newest tag, without what changed since.
                 release = Optional.of(next(module, newest.get(module), Level.PATCH));
-                reason = ADDED + "an upstream of " + upstreamOf.get(module) + " (--with-upstreams): " + change.why();
+                cause = Cause.ADDED;
+                reason = "added, an upstream of " + upstreamOf.get(module) + " (--with-upstreams): " + change.why();
             } else if (!owed.isEmpty() && dependents == Dependents.ADD) {
                 release = Optional.of(next(module, newest.get(module), Level.PATCH));
-                reason = ADDED + owedBy(owed, releasing);
+                cause = Cause.ADDED;
+                reason = "added, " + owedBy(owed, releasing);
             } else if (!owed.isEmpty() && dependents == Dependents.LEAVE
                     && owed.stream().allMatch(Edge::pinnedInAPom)) {
                 // Only a pom pin follows on the branch; a text pin or a declared edge would be left stale unsaid.
-                reason = LEFT + owedBy(owed, releasing) + "; its branch's pin follows";
+                cause = Cause.LEFT;
+                reason = "left, " + owedBy(owed, releasing) + "; its branch's pin follows";
             } else if (!owed.isEmpty()) {
                 owedUnrequested.addAll(owed);
+                cause = Cause.OWED;
                 reason = "not requested, " + owedBy(owed, releasing);
             } else {
+                cause = Cause.NOT_REQUESTED;
                 reason = "not requested";
             }
             release.ifPresent(v -> releasing.put(module, v));
-            decisions.add(new Decision(module, base, release, change.kind(), reason));
+            decisions.add(new Decision(module, base, release, change.kind(), cause, reason));
         }
         return new Plan(decisions, owedUnrequested);
     }
 
-    /**
-     * The version a module releases at {@code level}: its newest tag bumped, or, never tagged, the version its branch
-     * has been building ({@code 0.1.0-SNAPSHOT} releases {@code 0.1.0}) when its pom gives one.
-     */
     /**
      * The release a level asks for: that level above the newest tag. A module never tagged releases its branch's
      * version, or that level above {@code 0.0.0} when it is higher ({@code major} still means {@code 1.0.0}).

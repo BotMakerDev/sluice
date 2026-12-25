@@ -26,8 +26,6 @@ import java.util.Optional;
  */
 public final class ReleaseWatch {
 
-    private static final String STOPPED_AT = "stopped at ";
-
     private final String tagPattern;
     private final Instant started;
 
@@ -83,15 +81,9 @@ public final class ReleaseWatch {
                 }
                 mark = at;
             }
-            case Event.Line l -> {
-                String text = l.text();
-                if (text.startsWith(STOPPED_AT)) {
-                    for (Map.Entry<String, Module> entry : modules.entrySet()) {
-                        if (text.startsWith(STOPPED_AT + entry.getKey() + ":")) {
-                            entry.getValue().errors.add(text.substring(STOPPED_AT.length()));
-                        }
-                    }
-                }
+            case Event.Stopped s -> modules.computeIfAbsent(s.module().name(), name -> new Module("")).errors
+                    .add(s.module() + ": " + s.why());
+            case Event.Line ignored -> {
             }
         }
     }

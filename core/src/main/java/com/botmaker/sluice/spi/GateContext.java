@@ -17,7 +17,8 @@ import java.util.Map;
  *
  * @param umbrella the umbrella's directory
  * @param plan     what the run would release
- * @param runner   the run's runner: a gate asks it only whether this is a preview, and changes nothing
+ * @param runner   the run's runner: a gate asks it whether this is a preview; the CI gate alone also changes
+ *                 something with it, outside a preview: it pushes the branch CI must judge and reruns a workflow
  * @param force    whether {@code --force} was given; the run applies it, a gate does not
  */
 public record GateContext(Path umbrella, Graph graph, Plan plan, Config config, Runner runner, boolean force) {

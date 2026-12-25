@@ -13,6 +13,7 @@ import com.botmaker.sluice.config.Config;
 import com.botmaker.sluice.config.Config.Place;
 import com.botmaker.sluice.config.Config.StepPoint;
 import com.botmaker.sluice.config.ConfigLoader;
+import com.botmaker.sluice.decide.Cause;
 import com.botmaker.sluice.decide.ChangeKind;
 import com.botmaker.sluice.decide.Decider;
 import com.botmaker.sluice.decide.Decision;
@@ -215,10 +216,18 @@ public final class Release {
         }
     }
 
+    /** A preview, which takes no lock, says nothing while a release runs: the stash is that one's, not left. */
+    private static void sayStashesLeft(Path umbrella, Graph graph, Options options, Consumer<Event> events) {
+        if (options.execute() || !Lock.held(umbrella)) {
+            Stash.sayLeft(graph.modules(), new Runner(true, line -> events.accept(new Event.Line(line))));
+        }
+    }
+
     private static Outcome stashing(Path umbrella, Requests requests, Options options, Optional<Cuts> agreed,
                                     BooleanSupplier stop, Consumer<Event> events, Wiring wiring) {
         Config config = ConfigLoader.load(umbrella);
         Graph graph = Graph.build(UmbrellaLayout.of(umbrella), config);
+        sayStashesLeft(umbrella, graph, options, events);
         Plan plan = Decider.decide(graph, config, requests, options.dependents(config));
         Cuts decided = Cuts.of(plan, config.tagPattern());
         if (agreed.isPresent() && !agreed.get().equals(decided)) {
@@ -257,8 +266,9 @@ public final class Release {
         List<Entry> entries = plan.releasing().entrySet().stream()
                 .map(e -> new Entry(e.getKey().name(), e.getValue(), Stage.DECIDED, "")).toList();
         // A run stashed its changes already: one its stash missed is refused, not said to be stashed.
-        return session.release(Gates.standard(config, session.targets, session.github, wiring.repos(),
-                options.stash() && !options.execute()), plan, entries);
+        CiGate ci = new CiGate(session.github, wiring.repos());
+        return session.release(Gates.standard(config, session.targets, ci, wiring.repos(),
+                options.stash() && !options.execute()), ci, plan, entries);
     }
 
     /**
@@ -301,7 +311,8 @@ public final class Release {
         GateContext ctx = new GateContext(umbrella, graph, plan, config, new Runner(true, line -> {
         }), options.force());
         return new Preview(plan, config.tagPattern(), Gates.run(ctx, Gates.standard(config,
-                wiring.targets().apply(config), wiring.github().get(), wiring.repos(), options.stash())));
+                wiring.targets().apply(config), new CiGate(wiring.github().get(), wiring.repos()), wiring.repos(),
+                options.stash())));
     }
 
     /**
@@ -332,6 +343,7 @@ public final class Release {
         }
         Config config = ConfigLoader.load(umbrella);
         Graph graph = Graph.build(UmbrellaLayout.of(umbrella), config);
+        sayStashesLeft(umbrella, graph, options, events);
         if (!options.execute() || !options.stash()) {
             return resume(umbrella, options, stop, events, wiring, file, state, config, graph);
         }
@@ -368,11 +380,12 @@ public final class Release {
             Entry next = entry.resumed();
             String why = entry.stage() == Stage.FAILED
                     ? "its target failed to build " + entry.version() + ", a final tag: its next patch"
-                    : "resumed at " + entry.stage();
+                    : "resumed at: " + entry.stage().label();
             entries.add(next);
             Version base = Tags.known(module, config.tagPattern()).stream().max(Version::compareTo)
                     .orElse(Version.ZERO);
-            Decision decision = new Decision(module, base, Optional.of(next.version()), ChangeKind.CHANGED, why);
+            Decision decision = new Decision(module, base, Optional.of(next.version()), ChangeKind.CHANGED,
+                    Cause.RESUMED, why);
             decisions.add(decision);
             if (next.uncommitted()) {
                 undecided.add(decision);
@@ -390,7 +403,7 @@ public final class Release {
         CiGate ci = new CiGate(session.github, wiring.repos(),
                 options.execute() ? Set.<String>of() : repaired.repinned());
         return session.release(List.of(new CleanGate(touched, options.stash() && !options.execute()),
-                new ChangelogGate(replaced), ci), new Plan(undecided, List.of()), entries);
+                new ChangelogGate(replaced), ci), ci, new Plan(undecided, List.of()), entries);
     }
 
     /**
@@ -625,22 +638,32 @@ public final class Release {
             events.accept(new Event.Decided(plan));
         }
 
-        /** Gates {@code gated}'s modules, then takes each entry as far as it goes. */
-        Outcome release(List<Gate> gates, Plan gated, List<Entry> initial) {
+        /**
+         * Gates {@code gated}'s modules, then takes each entry as far as it goes.
+         *
+         * @param ci the one of {@code gates} asked again about each module whose CI it left pending
+         */
+        Outcome release(List<Gate> gates, CiGate ci, Plan gated, List<Entry> initial) {
             if (initial.isEmpty()) {
                 runner.say("nothing to release");
                 return new Outcome(options.execute() ? Status.DONE : Status.PREVIEWED, Optional.empty(),
                         Optional.empty());
             }
-            return gated(gates, gated, initial);
+            return gated(gates, ci, gated, initial);
         }
 
-        private Outcome gated(List<Gate> gates, Plan gated, List<Entry> initial) {
+        /** Says the run stopped at {@code module}, and why. */
+        private void stoppedAt(Module module, String why) {
+            Event.Stopped stopped = new Event.Stopped(module, why);
+            log.line(stopped.text());
+            events.accept(stopped);
+        }
+
+        private Outcome gated(List<Gate> gates, CiGate ci, Plan gated, List<Entry> initial) {
             entries.addAll(initial);
             initial.stream().filter(e -> e.stage() == Stage.SNAPSHOT).forEach(e -> moved.add(module(e.module())));
             GateContext context = new GateContext(umbrella, graph, gated, config, runner, options.force());
             List<GateVerdict> verdicts = Gates.run(context, gates);
-            Optional<CiGate> ci = gates.stream().filter(CiGate.class::isInstance).map(CiGate.class::cast).findFirst();
             verdicts.forEach(verdict -> {
                 log.verdict(verdict);
                 events.accept(new Event.Verdict(verdict));
@@ -707,14 +730,13 @@ public final class Release {
                         continue;
                     }
                     try {
-                        if (entries.get(at).uncommitted() && ci.isPresent()
-                                && ci.get().pending().contains(module)) {
+                        if (entries.get(at).uncommitted() && ci.pending().contains(module)) {
                             repin(module);
                             Instant now = wiring.clock().instant();
                             long ask = asked.merge(module, 1L, Long::sum);
                             boolean last = ask >= asks || !now.isBefore(
                                     deadline.computeIfAbsent(module, m -> now.plus(config.ciWait())));
-                            Optional<GateVerdict> settled = ci.get().settle(context, module, last);
+                            Optional<GateVerdict> settled = ci.settle(context, module, last);
                             if (settled.isEmpty()) {
                                 if (ask == 1) {
                                     runner.say(module + ": CI on its HEAD is still running: releasing what does "
@@ -727,7 +749,7 @@ public final class Release {
                             log.verdict(verdict);
                             events.accept(new Event.Verdict(verdict));
                             if (verdict.stops()) {
-                                runner.say("stopped at " + module + ": " + verdict.refusal());
+                                stoppedAt(module, verdict.refusal());
                                 entries.set(at, entries.get(at).at(entries.get(at).stage(), verdict.refusal()));
                                 done = false;
                                 halted = true;
@@ -744,7 +766,7 @@ public final class Release {
                             break;
                         }
                     } catch (Refusal refusal) {
-                        runner.say("stopped at " + module + ": " + refusal.getMessage());
+                        stoppedAt(module, refusal.getMessage());
                         entries.set(at, entries.get(at).at(entries.get(at).stage(), refusal.getMessage()));
                         done = false;
                         halted = true;

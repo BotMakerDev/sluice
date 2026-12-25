@@ -133,6 +133,16 @@ class SluiceDesktopTest extends FxHeadless {
                 .anyMatch(label -> label.getText().contains(words));
     }
 
+    /** No release runs here, as when it ends while the question is on screen. */
+    @Test
+    void aReleaseThatEndedDuringTheQuestionLeavesTheWindowToCloseAtOnce() {
+        later(() -> window.askToClose());
+        answer(ButtonType.OK);
+        answer(ButtonType.OK);
+
+        waitFor(() -> !stage.isShowing());
+    }
+
     @Test
     void stoppingTheReleaseToCloseAsksAboutTheEditAndStopsNothingWhenRefused() {
         later(() -> window.askToClose());

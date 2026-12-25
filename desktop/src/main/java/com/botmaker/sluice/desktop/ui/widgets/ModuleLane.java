@@ -114,7 +114,7 @@ public final class ModuleLane extends VBox {
         errorText.setPrefRowCount(4);
         errorText.getStyleClass().addAll("error-text", "lane-error");
         CopyButton copy = new CopyButton("Copy error", () -> lane == null ? ""
-                : lane.module() + " " + lane.tag() + " — " + lane.stageLabel() + "\n\n" + errorText.getText());
+                : lane.module() + " " + lane.tag() + " — " + lane.stage().label() + "\n\n" + errorText.getText());
         details.getChildren().addAll(errorText, new HBox(8, copy));
         details.getStyleClass().add("lane-details");
         showDetails(false);
@@ -138,7 +138,7 @@ public final class ModuleLane extends VBox {
         chip.setText(lane.tag());
         chip.setDisable(links.isEmpty() || !lane.tagged());
         showChip(treeChip, links.isPresent() && lane.tagged());
-        stage.setText(lane.stageLabel());
+        stage.setText(lane.stage().label());
 
         for (Step step : Step.values()) {
             NodeState state = lane.state(step);

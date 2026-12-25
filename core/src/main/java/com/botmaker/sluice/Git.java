@@ -11,10 +11,10 @@ import java.util.Optional;
 import java.util.Set;
 
 /**
- * Read-only git: what a decision or a gate asks. Nothing here changes a working tree, a branch or a remote;
- * whatever does goes through {@link Runner#git}, so a preview shows it and runs none of it. The one thing a
- * preview does to a repository is fetch its remote's tags and release branch, without which it would decide from
- * stale ones.
+ * Git as a decision or a gate asks it. Nothing here changes a module's working tree, a branch or a remote; whatever
+ * does goes through {@link Runner#git}, so a preview shows it and runs none of it. A preview does two things with
+ * git: it fetches a module's remote tags and release branch, without which it would decide from stale ones, and the
+ * gate that builds each module at its pins clones and checks out in a throwaway folder.
  */
 public final class Git {
 

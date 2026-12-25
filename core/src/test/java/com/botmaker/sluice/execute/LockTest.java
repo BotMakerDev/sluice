@@ -13,12 +13,17 @@ import com.botmaker.sluice.testing.GateFixture.FixedTarget;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 import static com.botmaker.sluice.execute.ReleaseFixture.EXECUTE;
@@ -130,6 +135,40 @@ class LockTest {
         assertEquals(List.of("taking over the lock of pid " + gone.pid() + " on " + Lock.host()
                 + " since then, which no longer runs"), said);
         assertFalse(Files.exists(lockFile(umbrella)));
+    }
+
+    /** The second process starts between the first one's look at the dead lock and its taking it over. */
+    @Test
+    void oneOfTwoProcessesTakesADeadLockOver() throws Exception {
+        FixtureUmbrella umbrella = pinned(tmp);
+        Files.writeString(lockFile(umbrella), "pid=" + Long.MAX_VALUE + "\nhost=" + Lock.host() + "\nsince=then\n");
+        BlockingQueue<String> answers = new LinkedBlockingQueue<>();
+        AtomicReference<Process> other = new AtomicReference<>();
+        List<String> taken = new ArrayList<>();
+
+        try (Lock mine = Lock.take(umbrella.root(), line -> {
+            try {
+                Process process = LockTaker.start(umbrella.root());
+                other.set(process);
+                Thread.startVirtualThread(() -> process.inputReader().lines().forEach(answers::add));
+                assertEquals(LockTaker.ASKING, answers.poll(30, TimeUnit.SECONDS));
+                // It waits for this take-over to end; one that does not wait answers here.
+                Optional.ofNullable(answers.poll(2, TimeUnit.SECONDS)).ifPresent(answers::add);
+            } catch (IOException | InterruptedException e) {
+                throw new AssertionError(e);
+            }
+        })) {
+            taken.add("this one");
+            if (LockTaker.TAKEN.equals(answers.poll(30, TimeUnit.SECONDS))) {
+                taken.add("the other");
+            }
+        } catch (Refusal refused) {
+            taken.add("the other");
+        } finally {
+            other.get().destroy();
+        }
+
+        assertEquals(1, taken.size(), taken.toString());
     }
 
     @Test

@@ -8,6 +8,8 @@ import com.botmaker.sluice.Refusal;
 
 import java.io.IOException;
 import java.net.InetAddress;
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -49,29 +51,57 @@ final class Lock implements AutoCloseable {
                 .orElseThrow(() -> new Refusal(umbrella + " is not a git repository, so it holds no lock"));
         String mine = "pid=" + ProcessHandle.current().pid() + "\nhost=" + host() + "\nsince=" + Instant.now()
                 + "\n";
-        for (int attempt = 0; attempt < 2; attempt++) {
-            try {
-                Files.writeString(file, mine, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+        try {
+            if (created(file, mine)) {
                 return new Lock(file, mine);
-            } catch (FileAlreadyExistsException held) {
-                Map<String, String> holder = holder(file);
-                String who = "pid " + holder.getOrDefault("pid", "?") + " on " + holder.getOrDefault("host", "?")
-                        + " since " + holder.getOrDefault("since", "?");
-                if (!dead(holder)) {
-                    throw new Refusal("another release holds the lock: " + who
-                            + "\n     When no release runs there any more, delete " + file);
-                }
-                say.accept("taking over the lock of " + who + ", which no longer runs");
-                try {
-                    Files.deleteIfExists(file);
-                } catch (IOException e) {
-                    throw new Refusal(file + ": a dead run's lock could not be removed (" + e.getMessage() + ")");
-                }
-            } catch (IOException e) {
-                throw new Refusal(file + ": the lock could not be taken (" + e.getMessage() + ")");
             }
+            refuseLive(file, holder(file));
+            return takeOver(file, mine, say);
+        } catch (IOException e) {
+            throw new Refusal(file + ": the lock could not be taken (" + e.getMessage() + ")");
         }
-        throw new Refusal(file + ": the lock was taken by another run while this one took it over");
+    }
+
+    /**
+     * Replaces a dead run's lock, one run at a time: whoever waited here reads the holder again, which is then the
+     * run that went first. The operating system lets the guard go when a run is killed, so its file stays.
+     */
+    private static synchronized Lock takeOver(Path file, String mine, Consumer<String> say) throws IOException {
+        try (FileChannel guard = FileChannel.open(file.resolveSibling(FILE + ".guard"), StandardOpenOption.CREATE,
+                StandardOpenOption.WRITE); FileLock ignored = guard.lock()) {
+            if (Files.exists(file)) {
+                Map<String, String> holder = holder(file);
+                refuseLive(file, holder);
+                say.accept("taking over the lock of " + who(holder) + ", which no longer runs");
+                Files.deleteIfExists(file);
+            }
+            if (!created(file, mine)) {
+                throw new Refusal(file + ": the lock was taken by another run while this one took it over");
+            }
+            return new Lock(file, mine);
+        }
+    }
+
+    /** Writes the lock file, or says it is there already. */
+    private static boolean created(Path file, String mine) throws IOException {
+        try {
+            Files.writeString(file, mine, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+            return true;
+        } catch (FileAlreadyExistsException held) {
+            return false;
+        }
+    }
+
+    private static void refuseLive(Path file, Map<String, String> holder) {
+        if (!dead(holder)) {
+            throw new Refusal("another release holds the lock: " + who(holder)
+                    + "\n     When no release runs there any more, delete " + file);
+        }
+    }
+
+    private static String who(Map<String, String> holder) {
+        return "pid " + holder.getOrDefault("pid", "?") + " on " + holder.getOrDefault("host", "?")
+                + " since " + holder.getOrDefault("since", "?");
     }
 
     private static Optional<Path> file(Path umbrella) {
