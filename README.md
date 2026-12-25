@@ -41,7 +41,8 @@ A run repairs what it can before refusing, and a preview says what it would do:
 - A module its target has not served in time holds back only the modules that need it; `sluice resume` goes on
   with them, and runs no `after-tag` step twice. It first repairs each clean module not yet released, as a run does:
   a fast-forward, then its stale pins. Of a module it stopped inside, it commits only the files the release changed,
-  and tags the release commit the stopped run made.
+  and tags the release commit the stopped run made. A version its target failed to build is released again at the next
+  patch, which takes over its changelog notes.
 
 Configuration is an optional `sluice.yml` at the umbrella's root. Without one, sluice reads the graph from the
 poms, tags `v{version}` on `main`, and publishes nowhere.

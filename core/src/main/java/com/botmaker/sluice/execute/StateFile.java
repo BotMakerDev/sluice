@@ -95,6 +95,7 @@ final class StateFile {
                         + Json.quote(e.version().toString()) + ", \"stage\": " + Json.quote(e.stage().name())
                         + ", \"detail\": " + Json.quote(e.detail()) + (e.steps() == 0 ? "" : ", \"steps\": " + e.steps())
                         + e.commit().map(hash -> ", \"commit\": " + Json.quote(hash)).orElse("")
+                        + e.replaces().map(v -> ", \"replaces\": " + Json.quote(v.toString())).orElse("")
                         + (e.files().isEmpty() ? "" : e.files().stream().map(Json::quote)
                         .collect(Collectors.joining(", ", ", \"files\": [", "]"))) + "}")
                 .collect(Collectors.joining(",\n"));
@@ -115,13 +116,13 @@ final class StateFile {
                     throw new IllegalArgumentException("a module that is not an object");
                 }
                 entries.add(new Entry(text(entry, "module"),
-                        Version.parse(text(entry, "version"))
-                                .orElseThrow(() -> new IllegalArgumentException("a version that is not x.y.z")),
+                        version(text(entry, "version")),
                         Stage.valueOf(text(entry, "stage")), text(entry, "detail"),
                         entry.get("steps") instanceof Number steps ? steps.intValue() : 0,
                         Optional.ofNullable(entry.get("commit")).map(Object::toString),
                         entry.get("files") instanceof List<?> files ? files.stream().map(Object::toString)
-                                .collect(Collectors.toCollection(LinkedHashSet::new)) : Set.of()));
+                                .collect(Collectors.toCollection(LinkedHashSet::new)) : Set.of(),
+                        Optional.ofNullable(entry.get("replaces")).map(v -> version(v.toString()))));
             }
             return new ReleaseState(Status.valueOf(text(map, "status")), entries);
         } catch (IOException e) {
@@ -129,6 +130,10 @@ final class StateFile {
         } catch (RuntimeException e) {
             throw new Refusal(file + ": not a sluice state file (" + e.getMessage() + ")");
         }
+    }
+
+    private static Version version(String text) {
+        return Version.parse(text).orElseThrow(() -> new IllegalArgumentException("a version that is not x.y.z"));
     }
 
     private static String text(Map<?, ?> map, String key) {

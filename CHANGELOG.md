@@ -24,6 +24,15 @@ All notable changes to this project are documented here, in the format of
   stopped run recorded as created is in the commit.
 - **`sluice resume` tags the release commit itself**, recorded in the state file, so a commit made after the stop is
   not under the tag. It refuses when that commit is no longer on the release branch.
+- **The umbrella's pointer names only a commit its module's origin has.** A run that stopped before a push, of the
+  release or of the next snapshot, leaves that module's pointer where it was and says so; the resume that pushes the
+  commit records it.
+- **One release at a time, from its first step to its last.** A release and a resume take the umbrella's lock before
+  they read or stash anything and hold it to the end, so a second command is refused before it changes a file, and
+  `sluice resume` no longer reads the state of a run still under way.
+- **A version released in place of one that failed to publish has its notes.** The release commit of the resume moves
+  the failed version's section of `CHANGELOG.md` to the new version, unless `[Unreleased]` holds notes written since,
+  which are then the new version's. The `changelog` gate runs for that module on a resume too.
 - A state file written by an older sluice that stopped inside a release commit reads as not started: commit, stash or
   undo that module's changes before `sluice resume`. One stopped between its release commit and its tag names no
   commit: tag it by hand, then `sluice resume`.

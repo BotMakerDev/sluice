@@ -4,8 +4,12 @@
 package com.botmaker.sluice.execute;
 
 import com.botmaker.sluice.Refusal;
+import com.botmaker.sluice.Spelling;
+import com.botmaker.sluice.decide.Requests;
 import com.botmaker.sluice.execute.Release.Status;
+import com.botmaker.sluice.spi.PublishTarget;
 import com.botmaker.sluice.testing.FixtureUmbrella;
+import com.botmaker.sluice.testing.GateFixture.FixedTarget;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -14,18 +18,23 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
+import java.util.function.Consumer;
 
 import static com.botmaker.sluice.execute.ReleaseFixture.EXECUTE;
 import static com.botmaker.sluice.execute.ReleaseFixture.lines;
 import static com.botmaker.sluice.execute.ReleaseFixture.pinned;
 import static com.botmaker.sluice.execute.ReleaseFixture.run;
 import static com.botmaker.sluice.execute.ReleaseFixture.served;
+import static com.botmaker.sluice.execute.ReleaseFixture.wiring;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class LockTest {
+
+    private static final Release.Options STASHING = new Release.Options(true, false, Optional.empty(), true, true);
 
     @TempDir
     Path tmp;
@@ -45,8 +54,55 @@ class LockTest {
         assertEquals(List.of("v1.0.0"), ReleaseFixture.tags(umbrella, "a"));
     }
 
+    /** The files it finds changed may be the first run's half-made commit. */
     @Test
-    void heldOnlyWhileALiveRunHoldsIt() throws Exception {
+    void aSecondCommandChangesNoFile() throws Exception {
+        FixtureUmbrella umbrella = pinned(tmp);
+        assertEquals(Status.STOPPED, run(umbrella, EXECUTE, new FixedTarget(Spelling.TAG, Optional.empty(),
+                PublishTarget.Served.NO), lines(), "a", "b").status());
+        Files.writeString(umbrella.dir("b").resolve("src/B.java"), "class B { int half; }\n");
+        List<String> said = lines();
+        try (Lock held = Lock.take(umbrella.root(), line -> { })) {
+            assertThrows(Refusal.class, () -> run(umbrella, STASHING, served(), said, "b"));
+            assertThrows(Refusal.class, () -> Release.resume(umbrella.root(), STASHING, () -> false, event -> {
+                if (event instanceof Event.Line line) {
+                    said.add(line.text());
+                }
+            }, wiring(served())));
+        }
+        assertEquals(List.of(), said, "refused before its first command");
+    }
+
+    @Test
+    void heldFromTheStashToTheEndOfARunAndOfAResume() throws Exception {
+        FixtureUmbrella umbrella = pinned(tmp);
+        Path edited = umbrella.dir("b").resolve("src/B.java");
+        Files.writeString(edited, "class B { int half; }\n");
+        List<String> unlocked = lines();
+        List<String> said = lines();
+        Consumer<Event> watch = event -> {
+            if (event instanceof Event.Line line && line.text().startsWith("    $ ")) {
+                said.add(line.text());
+                if (!Lock.held(umbrella.root())) {
+                    unlocked.add(line.text());
+                }
+            }
+        };
+
+        assertEquals(Status.STOPPED, Release.run(umbrella.root(), Requests.parse(List.of("a", "b"), Optional.empty()),
+                STASHING, () -> false, watch, wiring(new FixedTarget(Spelling.TAG, Optional.empty(),
+                        PublishTarget.Served.NO))).status());
+        assertEquals(Status.DONE, Release.resume(umbrella.root(), STASHING, () -> false, watch,
+                wiring(served())).status(), String.join("\n", said));
+
+        assertEquals(2, said.stream().filter(line -> line.contains("stash pop")).count(), String.join("\n", said));
+        assertEquals(List.of(), unlocked);
+        assertFalse(Lock.held(umbrella.root()));
+        assertEquals("class B { int half; }\n", Files.readString(edited));
+    }
+
+    @Test
+    void heldOnlyWhileALiveRunHoldsIt()throws Exception {
         FixtureUmbrella umbrella = pinned(tmp.resolve("umbrella"));
         assertFalse(Lock.held(umbrella.root()));
         try (Lock taken = Lock.take(umbrella.root(), line -> { })) {

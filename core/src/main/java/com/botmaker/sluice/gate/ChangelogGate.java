@@ -18,6 +18,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -33,6 +34,23 @@ import java.util.Optional;
  */
 public final class ChangelogGate implements Gate {
 
+    /** A resume's: only these modules, each with the version its release replaces. Empty: every module released. */
+    private final Optional<Map<String, Version>> replaced;
+
+    public ChangelogGate() {
+        this.replaced = Optional.empty();
+    }
+
+    /**
+     * The gate of a resume, over the modules released again since their target failed to build a version: the notes
+     * of that version count, since the release commit gives them to the new one.
+     *
+     * @param replaced the failed version by module name
+     */
+    public ChangelogGate(Map<String, Version> replaced) {
+        this.replaced = Optional.of(Map.copyOf(replaced));
+    }
+
     @Override
     public String name() {
         return "changelog";
@@ -45,11 +63,17 @@ public final class ChangelogGate implements Gate {
         }
         Optional<Command> extractor = ctx.config().changelog().extractor();
         List<GateVerdict> verdicts = new ArrayList<>();
-        ctx.plan().releasing().forEach((module, version) -> verdicts.add(pinsOnly(ctx, module)
-                ? ok(module + ": no change of its own; its notes are the pins its release commit moves")
-                : extractor.isPresent()
-                ? extracted(ctx, extractor.get(), module, version)
-                : read(module, version)));
+        ctx.plan().releasing().forEach((module, version) -> {
+            Optional<Version> failed = replaced.map(versions -> versions.get(module.name()));
+            if (replaced.isPresent() && failed.isEmpty()) {
+                return;
+            }
+            verdicts.add(pinsOnly(ctx, module)
+                    ? ok(module + ": no change of its own; its notes are the pins its release commit moves")
+                    : extractor.isPresent()
+                    ? extracted(ctx, extractor.get(), module, version, failed)
+                    : read(module, version, failed));
+        });
         return verdicts;
     }
 
@@ -70,7 +94,7 @@ public final class ChangelogGate implements Gate {
                 .anyMatch(edge -> ctx.plan().releasing().containsKey(edge.upstream()));
     }
 
-    private GateVerdict read(Module module, Version version) {
+    private GateVerdict read(Module module, Version version, Optional<Version> failed) {
         Path file = module.dir().dir().resolve(Changelog.FILE);
         String text;
         try {
@@ -80,7 +104,9 @@ public final class ChangelogGate implements Gate {
                     "     Add one with a '## [" + Changelog.UNRELEASED + "]' section saying what " + version
                             + " holds.");
         }
-        for (String name : List.of(version.toString(), Changelog.UNRELEASED)) {
+        List<String> names = new ArrayList<>(List.of(version.toString(), Changelog.UNRELEASED));
+        failed.map(Version::toString).ifPresent(names::add);
+        for (String name : names) {
             Optional<String> section = Changelog.section(text, name);
             if (section.filter(Changelog::hasNotes).isPresent()) {
                 return ok(module + ": " + Changelog.FILE + " has notes under [" + name + "]");
@@ -89,6 +115,14 @@ public final class ChangelogGate implements Gate {
         return refused(module + ": " + Changelog.FILE + " has no notes for " + version,
                 "     Write them under '## [" + Changelog.UNRELEASED + "]' in " + module + "/" + Changelog.FILE
                         + ": the release stamps that heading with the version.");
+    }
+
+    private GateVerdict extracted(GateContext ctx, Command extractor, Module module, Version version,
+                                  Optional<Version> failed) {
+        GateVerdict verdict = extracted(ctx, extractor, module, version);
+        return verdict.status() != GateVerdict.Status.REFUSED ? verdict
+                : failed.map(older -> extracted(ctx, extractor, module, older))
+                .filter(older -> older.status() == GateVerdict.Status.OK).orElse(verdict);
     }
 
     private GateVerdict extracted(GateContext ctx, Command extractor, Module module, Version version) {

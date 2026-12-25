@@ -41,16 +41,23 @@ public record ReleaseState(Status status, List<Entry> modules) {
      * @param commit its release commit's hash, once made: what the tag goes on
      * @param files  the files the commit under way has changed or created so far, named from the module's directory:
      *               what a resume takes for the run's own
+     * @param replaces the version before this one whose target failed to build it, when this one is released in its
+     *               place: its notes are this one's
      */
     public record Entry(String module, Version version, Stage stage, String detail, int steps,
-                        Optional<String> commit, Set<String> files) {
+                        Optional<String> commit, Set<String> files, Optional<Version> replaces) {
 
         public Entry {
             files = Collections.unmodifiableSet(new LinkedHashSet<>(files));
         }
 
         public Entry(String module, Version version, Stage stage, String detail) {
-            this(module, version, stage, detail, 0, Optional.empty(), Set.of());
+            this(module, version, stage, detail, 0, Optional.empty(), Set.of(), Optional.empty());
+        }
+
+        /** This module to be released again as {@code next}, its own version having failed. */
+        Entry replacedBy(Version next) {
+            return new Entry(module, next, Stage.DECIDED, "", 0, Optional.empty(), Set.of(), Optional.of(version));
         }
 
         /** Whether the run stopped inside one of this module's commits, so its tree may hold that work uncommitted. */
@@ -64,19 +71,19 @@ public record ReleaseState(Status status, List<Entry> modules) {
         }
 
         Entry at(Stage next, String why) {
-            return new Entry(module, version, next, why, steps, commit, files);
+            return new Entry(module, version, next, why, steps, commit, files, replaces);
         }
 
         Entry stepsDone(int done) {
-            return new Entry(module, version, stage, detail, done, commit, files);
+            return new Entry(module, version, stage, detail, done, commit, files, replaces);
         }
 
         Entry released(Optional<String> hash) {
-            return new Entry(module, version, stage, detail, steps, hash, files);
+            return new Entry(module, version, stage, detail, steps, hash, files, replaces);
         }
 
         Entry holding(Set<String> changed) {
-            return new Entry(module, version, stage, detail, steps, commit, changed);
+            return new Entry(module, version, stage, detail, steps, commit, changed, replaces);
         }
     }
 

@@ -96,6 +96,85 @@ class ResumeTest {
     }
 
     @Test
+    void theNotesOfAVersionThatFailedGoToTheOneThatReplacesIt() {
+        FixtureUmbrella umbrella = failedWithNotes("changelog: true\n");
+        List<String> resumed = lines();
+
+        assertEquals(Status.DONE, resume(umbrella, served(), resumed).status(), String.join("\n", resumed));
+
+        assertEquals("# Changelog\n\n## [1.0.2] — 2026-11-10\n\n- Something.\n\n## [1.0.0]\n\n- Old.\n",
+                show(umbrella, "a", "v1.0.2", "CHANGELOG.md").stripTrailing() + "\n");
+        assertTrue(resumed.stream().anyMatch(line -> line.startsWith("OK a: CHANGELOG.md has notes under [1.0.1]")),
+                String.join("\n", resumed));
+    }
+
+    /** The pin lines join the notes, and an empty {@code [Unreleased]} somebody opened since does not take over. */
+    @Test
+    @Tag("slow")
+    void aResumeStoppedInTheReplacementStillGivesItTheNotes() {
+        FixtureUmbrella umbrella = failedWithNotes("changelog: {pins: true}\n");
+        String text = read(umbrella.dir("a").resolve("CHANGELOG.md"));
+        umbrella.commit("a", "CHANGELOG.md", text.replace("## [1.0.1]", "## [Unreleased]\n\n### Added\n\n## [1.0.1]"))
+                .push("a");
+        List<String> stopped = lines();
+        assertEquals(Status.STOPPED, resume(umbrella, failingAfter("a", "set", 1, new Refusal("the version did not "
+                + "move")), stopped).status(), String.join("\n", stopped));
+        List<String> resumed = lines();
+
+        assertEquals(Status.DONE, resume(umbrella, served(), resumed).status(), String.join("\n", resumed));
+
+        assertEquals("# Changelog\n\n## [1.0.2] — 2026-11-10\n\n- Something.\n\n## [1.0.0]\n\n- Old.\n",
+                show(umbrella, "a", "v1.0.2", "CHANGELOG.md").stripTrailing() + "\n");
+    }
+
+    /** Notes written for the repair are the new version's; the failed one keeps its own. */
+    @Test
+    @Tag("slow")
+    void notesWrittenSinceTheFailureAreTheReplacements() {
+        FixtureUmbrella umbrella = failedWithNotes("changelog: true\n");
+        String text = read(umbrella.dir("a").resolve("CHANGELOG.md"));
+        umbrella.commit("a", "CHANGELOG.md", text.replace("## [1.0.1]", "## [Unreleased]\n\n- It builds.\n\n"
+                + "## [1.0.1]")).push("a");
+        List<String> resumed = lines();
+
+        assertEquals(Status.DONE, resume(umbrella, served(), resumed).status(), String.join("\n", resumed));
+
+        String released = show(umbrella, "a", "v1.0.2", "CHANGELOG.md");
+        assertTrue(released.contains("## [1.0.2] — 2026-11-10\n\n- It builds.\n\n## [1.0.1] — 2026-11-10\n\n"
+                + "- Something."), released);
+    }
+
+    @Test
+    @Tag("slow")
+    void aResumeRefusesAReplacementWithoutNotes() {
+        FixtureUmbrella umbrella = failedWithNotes("changelog: true\n");
+        umbrella.commit("a", "CHANGELOG.md", "# Changelog\n").push("a");
+        List<String> refused = lines();
+
+        assertEquals(Status.REFUSED, resume(umbrella, served(), refused).status(), String.join("\n", refused));
+
+        assertTrue(String.join("\n", refused).contains("CHANGELOG.md has no notes for 1.0.2"),
+                String.join("\n", refused));
+        assertFalse(tags(umbrella, "a").contains("v1.0.2"));
+    }
+
+    /** {@code a} 1.0.1 released with the note "Something", and its publication failed; {@code b} waits for it. */
+    private FixtureUmbrella failedWithNotes(String config) {
+        FixtureUmbrella umbrella = pinned(tmp)
+                .commit("a", "CHANGELOG.md", "# Changelog\n\n## [Unreleased]\n\n- Something.\n\n## [1.0.0]\n\n- Old.\n")
+                .push("a")
+                .commit("b", "CHANGELOG.md", "# Changelog\n\n## [Unreleased]\n\n- Of b.\n").push("b");
+        config(umbrella, config);
+        Flaky target = new Flaky();
+        target.failing.add("a:v1.0.1");
+        List<String> lines = lines();
+        Outcome stopped = run(umbrella, EXECUTE, target, lines, "a", "b");
+        assertEquals(Status.STOPPED, stopped.status(), String.join("\n", lines));
+        assertEquals(Stage.FAILED, StateFile.read(stopped.state().orElseThrow()).entry("a").orElseThrow().stage());
+        return umbrella;
+    }
+
+    @Test
     @Tag("slow")
     void resumesTheStepItStoppedInDespiteItsDirtyTree() {
         FixtureUmbrella umbrella = chain(tmp);
@@ -539,7 +618,7 @@ class ResumeTest {
         Path file = tmp.resolve("s.json");
         ReleaseState state = new ReleaseState(ReleaseState.Status.RUNNING, List.of(new ReleaseState.Entry("a",
                 Version.parse("1.0.0").orElseThrow(), Stage.SNAPSHOT_COMMITTING, "", 2, Optional.of("0123abc"),
-                Set.of("pom.xml", "with \"quotes\".txt"))));
+                Set.of("pom.xml", "with \"quotes\".txt"), Version.parse("0.9.0"))));
 
         StateFile.write(file, state);
 

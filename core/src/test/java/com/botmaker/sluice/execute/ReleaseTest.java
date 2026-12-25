@@ -386,6 +386,56 @@ class ReleaseTest {
         assertFalse(recorded.contains(unpushed), String.join("\n", lines));
     }
 
+    /** {@code a}'s origin takes no push, then does: only what it holds is what the umbrella names. */
+    @Test
+    void aReleaseThatCannotBePushedIsNotRecordedByTheUmbrella() throws Exception {
+        FixtureUmbrella umbrella = pinned(tmp);
+        String before = recorded(umbrella, "a");
+        Path hook = hook(umbrella, "a", "exit 1");
+        List<String> lines = lines();
+
+        Outcome stopped = run(umbrella, EXECUTE, served(), lines, "a");
+
+        assertEquals(Status.STOPPED, stopped.status(), String.join("\n", lines));
+        assertTrue(read(stopped.log().orElseThrow()).contains("a: its HEAD is not on its origin"));
+        assertTrue(tags(umbrella, "a").contains("v1.0.1"), "stopped at the push, after the tag");
+        assertEquals(before, recorded(umbrella, "a"), String.join("\n", lines));
+
+        Files.delete(hook);
+        List<String> resumed = lines();
+        assertEquals(Status.DONE, resume(umbrella, served(), resumed).status(), String.join("\n", resumed));
+        assertEquals(FixtureUmbrella.git(umbrella.dir("a"), "rev-parse", "origin/main").out().strip(),
+                recorded(umbrella, "a"));
+    }
+
+    /** The release is pushed, the commit back to the next snapshot is not. */
+    @Test
+    void aSnapshotThatCannotBePushedIsNotRecordedByTheUmbrella() throws Exception {
+        FixtureUmbrella umbrella = pinned(tmp);
+        hook(umbrella, "a", "grep -q refs/tags/");
+        List<String> lines = lines();
+
+        assertEquals(Status.STOPPED, run(umbrella, EXECUTE, served(), lines, "a").status(), String.join("\n", lines));
+
+        String head = FixtureUmbrella.git(umbrella.dir("a"), "rev-parse", "HEAD").out().strip();
+        assertTrue(show(umbrella, "a", "HEAD", "pom.xml").contains("1.0.2-SNAPSHOT"), String.join("\n", lines));
+        assertFalse(recorded(umbrella, "a").equals(head), String.join("\n", lines));
+    }
+
+    /** The commit of {@code path} the umbrella's {@code HEAD} names. */
+    private static String recorded(FixtureUmbrella umbrella, String path) {
+        return FixtureUmbrella.git(umbrella.root(), "rev-parse", "HEAD:" + path).out().strip();
+    }
+
+    /** Has {@code path}'s origin take a push only when {@code script}, given the pushed refs, ends well. */
+    private Path hook(FixtureUmbrella umbrella, String path, String script) throws IOException {
+        Path hook = tmp.resolve("remotes").resolve(path + ".git").resolve("hooks").resolve("pre-receive");
+        Files.createDirectories(hook.getParent());
+        Files.writeString(hook, "#!/bin/sh\n" + script + "\n");
+        hook.toFile().setExecutable(true);
+        return hook;
+    }
+
     /** A commit reaches {@code b}'s origin while the run waits on its CI: a pin sync on top would diverge. */
     @Test
     @Tag("slow")

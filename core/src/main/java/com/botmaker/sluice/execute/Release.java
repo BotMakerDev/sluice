@@ -23,6 +23,7 @@ import com.botmaker.sluice.decide.Requests;
 import com.botmaker.sluice.decide.Tags;
 import com.botmaker.sluice.execute.ReleaseState.Entry;
 import com.botmaker.sluice.gate.BuildsAtPinsGate;
+import com.botmaker.sluice.gate.ChangelogGate;
 import com.botmaker.sluice.gate.CiGate;
 import com.botmaker.sluice.Changelog;
 import com.botmaker.sluice.gate.CleanGate;
@@ -175,6 +176,25 @@ public final class Release {
 
     static Outcome run(Path umbrella, Requests requests, Options options, BooleanSupplier stop,
                        Consumer<Event> events, Wiring wiring) {
+        return alone(umbrella, options, events,
+                () -> stashing(umbrella, requests, options, stop, events, wiring));
+    }
+
+    /**
+     * Runs {@code work} with the umbrella's lock held from before it reads anything to after it gave back what it
+     * stashed; a preview, which writes nothing, takes none.
+     */
+    private static Outcome alone(Path umbrella, Options options, Consumer<Event> events, Supplier<Outcome> work) {
+        if (!options.execute()) {
+            return work.get();
+        }
+        try (Lock ignored = Lock.take(umbrella, line -> events.accept(new Event.Line(line)))) {
+            return work.get();
+        }
+    }
+
+    private static Outcome stashing(Path umbrella, Requests requests, Options options, BooleanSupplier stop,
+                                    Consumer<Event> events, Wiring wiring) {
         Config config = ConfigLoader.load(umbrella);
         Graph graph = Graph.build(UmbrellaLayout.of(umbrella), config);
         Plan plan = Decider.decide(graph, config, requests, options.dependents(config));
@@ -192,11 +212,7 @@ public final class Release {
                                Consumer<Event> events, Wiring wiring, Config config, Graph graph, Plan plan) {
         if (options.execute() && !plan.releasing().isEmpty()) {
             Runner runner = new Runner(false, line -> events.accept(new Event.Line(line)), stop);
-            boolean repaired;
-            try (Lock ignored = Lock.take(umbrella, runner::say)) {
-                repaired = repair(umbrella, graph, config, plan, runner, wiring);
-            }
-            if (repaired) {
+            if (repair(umbrella, graph, config, plan, runner, wiring)) {
                 // What the repair committed or pulled may change what is decided: decide again. A tag is final,
                 // so a plan other than the one previewed is not cut: the operator previews it first.
                 config = ConfigLoader.load(umbrella);
@@ -259,7 +275,8 @@ public final class Release {
      * Goes on with the newest run under {@code releases/} that did not finish: each module from the stage it
      * reached. A module whose target failed to build its tag is released again at its next patch, since a tag is
      * final. The stale pom pins of a clean module not yet released are synced first, as a run does; then only the
-     * clean-tree and CI gates run again, the rest held when the run started.
+     * clean-tree and CI gates run again, and the changelog's for a module released again: the rest held when the
+     * run started.
      */
     public static Outcome resume(Path umbrella, Options options, BooleanSupplier stop, Consumer<Event> events) {
         return resume(umbrella, options, stop, events, Wiring.real());
@@ -267,6 +284,11 @@ public final class Release {
 
     static Outcome resume(Path umbrella, Options options, BooleanSupplier stop, Consumer<Event> events,
                           Wiring wiring) {
+        return alone(umbrella, options, events, () -> stashing(umbrella, options, stop, events, wiring));
+    }
+
+    private static Outcome stashing(Path umbrella, Options options, BooleanSupplier stop, Consumer<Event> events,
+                                    Wiring wiring) {
         if (StateFile.newest(umbrella).isEmpty()) {
             throw new Refusal("nothing to resume: " + NO_STATE);
         }
@@ -303,6 +325,7 @@ public final class Release {
         List<Decision> decisions = new ArrayList<>();
         List<Decision> undecided = new ArrayList<>();
         Set<String> touched = new HashSet<>();
+        Map<String, Version> replaced = new HashMap<>();
         for (Entry entry : state.modules()) {
             if (entry.stage() == Stage.SNAPSHOT) {
                 // Done, but kept: the umbrella's pointer commit may not have run.
@@ -316,7 +339,7 @@ public final class Release {
             String why = "resumed at " + entry.stage();
             if (entry.stage() == Stage.FAILED) {
                 Version patch = entry.version().bump(Level.PATCH);
-                next = new Entry(entry.module(), patch, Stage.DECIDED, "");
+                next = entry.replacedBy(patch);
                 why = "its target failed to build " + entry.version() + ", a final tag: its next patch";
             }
             entries.add(next);
@@ -326,6 +349,7 @@ public final class Release {
             decisions.add(decision);
             if (next.uncommitted()) {
                 undecided.add(decision);
+                next.replaces().ifPresent(failed -> replaced.put(entry.module(), failed));
                 if (next.halfDone()) {
                     touched.add(next.module());
                 }
@@ -338,8 +362,8 @@ public final class Release {
         // A preview moved no pin, so CI on the HEAD it would replace says nothing.
         CiGate ci = new CiGate(session.github, wiring.repos(),
                 options.execute() ? Set.<String>of() : repaired.repinned());
-        return session.release(List.of(new CleanGate(touched, options.stash() && !options.execute()), ci),
-                new Plan(undecided, List.of()), entries);
+        return session.release(List.of(new CleanGate(touched, options.stash() && !options.execute()),
+                new ChangelogGate(replaced), ci), new Plan(undecided, List.of()), entries);
     }
 
     /**
@@ -447,17 +471,15 @@ public final class Release {
         if (runner.dryRun()) {
             return repaired(false, sync(graph, runner, wiring, which, main));
         }
-        try (Lock ignored = Lock.take(umbrella, runner::say)) {
-            boolean pulled = false;
-            for (Module module : graph.modules()) {
-                if (unreleased.contains(module.name())) {
-                    pulled |= fastForward(module, branch, runner);
-                }
+        boolean pulled = false;
+        for (Module module : graph.modules()) {
+            if (unreleased.contains(module.name())) {
+                pulled |= fastForward(module, branch, runner);
             }
-            // Pins are read from the fast-forwarded poms, as in a run's repair.
-            Graph read = pulled ? Graph.build(UmbrellaLayout.of(umbrella), config) : graph;
-            return repaired(pulled, sync(read, runner, wiring, which, main));
         }
+        // Pins are read from the fast-forwarded poms, as in a run's repair.
+        Graph read = pulled ? Graph.build(UmbrellaLayout.of(umbrella), config) : graph;
+        return repaired(pulled, sync(read, runner, wiring, which, main));
     }
 
     private static Repaired repaired(boolean pulled, Synced synced) {
@@ -590,12 +612,7 @@ public final class Release {
                 return new Outcome(options.execute() ? Status.DONE : Status.PREVIEWED, Optional.empty(),
                         Optional.empty());
             }
-            if (!options.execute()) {
-                return gated(gates, gated, initial);
-            }
-            try (Lock ignored = Lock.take(umbrella, runner::say)) {
-                return gated(gates, gated, initial);
-            }
+            return gated(gates, gated, initial);
         }
 
         private Outcome gated(List<Gate> gates, Plan gated, List<Entry> initial) {
@@ -744,12 +761,30 @@ public final class Release {
                 entries.forEach(e -> pushed.put(module(e.module()), e.version()));
                 pinned = AssetPins.pin(runner, umbrella, config, pushed, wiring.fetch(), sleeper);
             }
+            // Before the log is written, which says what is left out.
+            List<Module> recorded = moved.stream().filter(this::pushed).toList();
             if (base.isPresent()) {
                 save(status);
                 log.write(sibling(base.get(), ".md"), title(), outcome, new ReleaseState(status, entries));
             }
-            PointerCommit.commit(runner, umbrella, moved, pinned, base, message);
+            PointerCommit.commit(runner, umbrella, recorded, pinned, base, message);
             return new Outcome(outcome, base.map(b -> sibling(b, ".md")), base.map(b -> sibling(b, ".json")));
+        }
+
+        /**
+         * Whether {@code module}'s {@code HEAD} is on its origin: only a commit a clone can fetch is one the
+         * umbrella's pointer may name. A stopped run may leave a release or snapshot commit of its own unpushed.
+         */
+        private boolean pushed(Module module) {
+            if (runner.dryRun()) {
+                return true;
+            }
+            Proc.Result unpushed = Git.run(module.dir().dir(), "rev-list", "-1", "HEAD", "--not", "--remotes=origin");
+            if (unpushed.ok() && unpushed.out().isBlank()) {
+                return true;
+            }
+            runner.say("    " + module + ": its HEAD is not on its origin, so the umbrella's pointer stays");
+            return false;
         }
 
         /**
@@ -775,7 +810,6 @@ public final class Release {
             moveAll(moves, stale);
             if (commitFiles(runner, module, stale, SYNCED)) {
                 must(runner.git(dir, "push", "-q", "origin", branch), module + ": the push");
-                // Only a pushed commit is one the umbrella's pointer may name.
                 moved.add(module);
             }
         }
@@ -924,6 +958,11 @@ public final class Release {
                         pinnedAt.put(edge, releaseVersion(edge.upstream()).orElseThrow());
                     }
                 }
+            }
+            if (config.changelog().enabled()) {
+                // Before the pins' lines, which open [Unreleased] when there is none.
+                entries.get(at).replaces().ifPresent(failed ->
+                        ChangelogStamp.reopen(runner, module, failed, version));
             }
             if (config.changelog().enabled() && config.changelog().pins()) {
                 Optional<String> tag = tagged.computeIfAbsent(module, m -> Tags.newest(m, config.tagPattern()))
