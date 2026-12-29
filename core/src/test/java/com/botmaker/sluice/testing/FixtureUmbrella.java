@@ -79,14 +79,15 @@ public final class FixtureUmbrella {
     }
 
     /**
-     * Gives a repository its own identity and no signing, so a release's commits and tags, which run git without
-     * the fixture's settings, work whatever the developer's global configuration says.
+     * Gives a repository its own identity, no signing and no line-ending change, so a release's commits, tags and
+     * stashes, which run git without the fixture's settings, work whatever the machine's configuration says.
      */
     private static void configure(Path dir) {
         git(dir, "config", "user.name", "fixture");
         git(dir, "config", "user.email", "fixture@example.invalid");
         git(dir, "config", "commit.gpgsign", "false");
         git(dir, "config", "tag.gpgsign", "false");
+        git(dir, "config", "core.autocrlf", "false");
     }
 
     /** Writes {@code file} in a submodule's checkout and commits it there (not in the umbrella). */
